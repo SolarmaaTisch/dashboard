@@ -136,6 +136,7 @@
     ["pAlarm", "pCurtail", "pAdmin", "pFern", "memErr", "pVerbrBox", "lgEv", "batBox"].forEach((id) => { $(id).hidden = true; });
     $("mEmail").value = "";
     dokLeeren();
+    pvLeeren();
   }
   async function openPlant(id) { current = id; show("vPlant"); await loadPlant(id, true).catch(onErr); }
 
@@ -193,6 +194,8 @@
     $("pAdmin").hidden = !admin;
     $("pFern").hidden = !admin;
     if (first) loadDoku(id).catch((e) => dokFehler(m, id, e));
+    if (first) loadPvgis(id).catch((e) => pvFehler(m, id, e));
+    else if (pvId() === id && pv.zeilen) drawPvgis(pv.zeilen);      // neu zeichnen (z. B. nach Grössenänderung)
     if (admin && first) { loadMembers(id).catch((e) => fehlerBei(m, "memErr", e)); loadFern(id, p).catch(onErr); }
     else if (admin && fernId() === id) { fern.p = p; fernStatus(); }
   }
@@ -421,6 +424,7 @@
     if (m !== marke) return;
     fernStatus(); loadBefehle().catch(onErr);
     dokListe().catch((e) => dokFehler(m, dokId(), e));        // jetzt auch interne Dokumente
+    pvVergleich(null, true).catch((e) => pvFehler(m, pvId(), e));   // jetzt mit Formular
   }
   $("fMfa").addEventListener("submit", async (ev) => {
     ev.preventDefault(); $("mfaErr").hidden = true;
@@ -817,6 +821,200 @@
     }
   });
 
+  /* ------------------------------------------------------------ Ertrag gegen Planung (PVGIS) */
+  // Erwartete Monatswerte trägt Solarmaa (mit Zwei-Faktor) ein; die Datenbank prüft das selbst. pvgis_vergleich()
+  // liefert pro Monat Erwartung, Ist und Tage mit Daten, nur bis gestern. Bewertet wird hier. Wie bei der
+  // Anlagedoku ist pv.id die einzige Quelle für die Anlage (gesetzt nur in loadPvgis(), nachdem loadPlant() die
+  // Anlage bestätigt hat); pv.nr zählt jede Abfrage, damit nur die letzte (Jahr, Anlage) etwas einträgt.
+  const MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+  const MON_KURZ = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+  const PV_MAX = 10000000;                                 // wie in der Datenbank: 10 GWh pro Monat
+  const nfAbw = new Intl.NumberFormat(L, { maximumFractionDigits: 0, signDisplay: "exceptZero" });
+  const pv = { id: null, nr: 0, d: null, zeilen: null };
+  const pvId = () => (pv.id && pv.id === anlage && anlage === current ? pv.id : null);
+  const pvMsg = (text) => { $("pvMsg").textContent = text; $("pvMsg").hidden = !text; };
+  const pvHinweis = (text) => { $("pvHinweis").textContent = text; $("pvHinweis").hidden = !text; };
+  const pvKwh = (v) => (v == null ? "–" : (Math.abs(v) < 100 ? nf1 : nf0).format(v));
+  const abwText = (a) => `${nfAbw.format(a)} %`;
+  function pvTabelleLeeren() {
+    pv.d = null; pv.zeilen = null;
+    $("pvZeilen").textContent = ""; $("chPvgis").replaceChildren();
+    $("pvAuffaellig").textContent = ""; $("pvAuffaellig").hidden = true;
+    $("pvVergleich").hidden = true;
+  }
+  function pvLeeren() {
+    pv.id = null; pv.nr++;
+    pvTabelleLeeren();
+    $("pvJahr").textContent = "";
+    for (let i = 1; i <= 12; i++) $(`pvM${i}`).value = "";
+    ["pvMsg", "pvErr", "pvHinweis"].forEach((id) => { $(id).textContent = ""; $(id).hidden = true; });
+    $("pPvgis").hidden = true; $("fPvgis").hidden = true; $("pvLoeschen").hidden = true; $("pvSpeichern").disabled = false;
+    sureReset("pvLoeschen");
+  }
+  function pvFehler(m, id, e) {
+    if (!e || e.veraltet) return;
+    onErr(e);
+    if (e.status === 401 || m !== marke || !id || pvId() !== id) return;
+    $("pPvgis").hidden = false;
+    showErr("pvErr", e);
+  }
+  async function loadPvgis(id) {
+    pvLeeren();
+    if (anlage !== id || current !== id) return;
+    pv.id = id;
+    await pvVergleich(null, true);
+  }
+  // jahr: null = bisher gewähltes bzw. aktuelles Jahr. felder: Formular mit den gespeicherten Werten füllen
+  // (nur beim Öffnen und nach dem Speichern, nie beim Jahreswechsel: sonst gingen Eingaben verloren).
+  async function pvVergleich(jahr, felder) {
+    const id = pvId(), m = marke, nr = ++pv.nr;
+    if (!id) return;
+    const j = jahr || pv.d?.jahr || Number($("pvJahr").value) || new Date().getFullYear();
+    let d;
+    try { d = await rpc("pvgis_vergleich", { p_anlage: id, p_jahr: j }); }
+    catch (e) {
+      if (m !== marke || pvId() !== id || nr !== pv.nr) return;
+      // Datenbank ohne PVGIS (noch nicht eingespielt): nur diese Karte fällt weg
+      if (e.status === 404) { pvLeeren(); pv.id = id; return; }
+      throw e;
+    }
+    if (m !== marke || pvId() !== id || nr !== pv.nr) return;
+    if (!d || !Array.isArray(d.monate) || d.monate.length !== 12) throw new Error("Unerwartete Antwort der Datenbank");
+    pvZeigen(d, felder);
+  }
+  // Ein Monat (bzw. «bisher»): art = offen (noch kein abgeschlossener Tag), vor (vor der Anbindung), luecke,
+  // ok oder auffaellig. erw ist die Erwartung, mit der verglichen wird (anteilig, wenn nicht der ganze Monat zählt).
+  function pvBewerten(erwMonat, ist, mitDaten, basis, gesamt) {
+    if (!basis) return { art: "vor", erw: erwMonat, ist: null };
+    const erw = erwMonat == null ? null : (erwMonat * basis) / gesamt;
+    const anteilig = basis < gesamt;
+    if (mitDaten < 0.9 * basis) return { art: "luecke", erw, ist, mitDaten, basis, anteilig };
+    const abw = erw > 0 ? (100 * ((ist || 0) - erw)) / erw : null;
+    return { art: abw != null && abw < -15 ? "auffaellig" : "ok", erw, ist: ist || 0, abw, mitDaten, basis, anteilig };
+  }
+  function pvZeigen(d, felder) {
+    pvTabelleLeeren();
+    pv.d = d;
+    const jahrHeute = Number(String(d.heute).slice(0, 4)) || new Date().getFullYear();
+    const jahrErst = d.erste_daten ? Number(String(d.erste_daten).slice(0, 4)) : jahrHeute;
+    const bis = Math.max(jahrHeute, d.jahr), von = Math.max(Math.min(jahrErst, d.jahr), bis - 30);
+    const sel = $("pvJahr");
+    sel.textContent = "";
+    for (let j = bis; j >= von; j--) sel.append(new Option(String(j), String(j)));
+    sel.value = String(d.jahr);
+    const hat = d.erwartung === true, kann = admin && aal() === "aal2";
+    $("pPvgis").hidden = !admin && !hat;                   // Kunde: ohne Erwartungswerte keine Karte
+    $("fPvgis").hidden = !kann; $("pvLoeschen").hidden = !kann || !hat;
+    pvHinweis(admin ? [hat ? "" : "Für diese Anlage sind noch keine erwarteten Monatswerte eingetragen.",
+      kann ? "" : "Eintragen und Ändern erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»)."].filter(Boolean).join(" ") : "");
+    if (felder) d.monate.forEach((x, i) => { $(`pvM${i + 1}`).value = hat && x.erwartet_kwh != null ? String(x.erwartet_kwh).replace(".", ",") : ""; });
+    if (!hat) return;
+    // pro Monat bewerten; «bisher» über alle Monate mit abgeschlossenen Tagen nach der Anbindung
+    const zeilen = d.monate.map((x) => {
+      const erw = x.erwartet_kwh == null ? null : Number(x.erwartet_kwh), ist = x.ist_kwh == null ? null : Number(x.ist_kwh);
+      if (!x.tage_im_monat) return { art: "offen", erw, ist: null };
+      return pvBewerten(erw, ist, x.tage_mit_daten, x.tage_seit_anbindung, x.tage_gesamt);
+    });
+    const zaehlen = zeilen.filter((z) => z.art !== "offen" && z.art !== "vor");
+    const summe = zaehlen.length
+      ? pvBewerten(zaehlen.reduce((a, z) => a + (z.erw || 0), 0), zaehlen.reduce((a, z) => a + (z.ist || 0), 0),
+          zaehlen.reduce((a, z) => a + z.mitDaten, 0), zaehlen.reduce((a, z) => a + z.basis, 0), zaehlen.reduce((a, z) => a + z.basis, 0))
+      : null;
+    if (summe && zaehlen.some((z) => z.erw == null)) summe.erw = null;
+    // Nur Zahlen und feste Texte ins Dokument; die Zeile «bisher» hat keinen Stern (Summe über Monate)
+    const zeile = (name, z, istSumme) => {
+      const cls = [istSumme ? "summe" : "", z.art === "auffaellig" ? "auff" : z.art === "luecke" ? "luecke" : ""].filter(Boolean).join(" ");
+      const tr = cls ? `<tr class="${cls}">` : "<tr>";
+      if (z.art === "vor") return `${tr}<td>${name}</td><td>${pvKwh(z.erw)}</td><td class="kd" colspan="3">keine Daten</td></tr>`;
+      if (z.art === "offen") return `${tr}<td>${name}</td><td>${pvKwh(z.erw)}</td><td>–</td><td></td><td></td></tr>`;
+      const abw = z.art === "luecke" ? "Lücken" : z.abw == null ? "–" : abwText(z.abw);
+      return `${tr}<td>${name}${z.anteilig && !istSumme ? "*" : ""}</td><td>${pvKwh(z.erw)}</td><td>${pvKwh(z.ist)}</td><td class="abw">${abw}</td><td class="tage">${z.mitDaten}/${z.basis}</td></tr>`;
+    };
+    $("pvZeilen").innerHTML = zeilen.map((z, i) => zeile(esc(MON_KURZ[i]), z, false)).join("")
+      + (summe ? zeile("bisher", summe, true) : '<tr class="summe"><td>bisher</td><td>–</td><td class="kd" colspan="3">keine Daten</td></tr>');
+    const auff = zeilen.map((z, i) => (z.art === "auffaellig" ? `${MONATE[i]} ${abwText(z.abw)}` : "")).filter(Boolean);
+    if (summe && summe.art === "auffaellig") auff.push(`bisher ${abwText(summe.abw)}`);
+    $("pvAuffaellig").textContent = auff.length ? `Auffällig (mehr als 15 % unter der Erwartung): ${auff.join(", ")}.` : "";
+    $("pvAuffaellig").hidden = !auff.length;
+    $("pvVergleich").hidden = false;
+    pv.zeilen = zeilen;
+    drawPvgis(zeilen);
+  }
+  // Balken = Ist, Strich = Erwartung, mit der verglichen wird (laufender Monat anteilig; künftige Monate ganz)
+  function drawPvgis(zeilen) {
+    const svg = $("chPvgis");
+    const roh = Math.max(1, ...zeilen.map((z) => Math.max(z.ist || 0, z.erw || 0)));
+    const mwh = roh >= 100000, k = mwh ? 1000 : 1;
+    const max = niceMax(roh / k);
+    const f = frame(svg, max, mwh ? "MWh" : "kWh"), sw = (f.W - f.Lp - f.R) / 12, bw = Math.max(4, Math.min(30, sw * 0.6));
+    const y = (v) => f.H - f.B - (v / k / max) * (f.H - f.B - f.T);
+    zeilen.forEach((z, i) => {
+      const cx = f.Lp + sw * (i + 0.5);
+      svg.append(el("text", { x: cx, y: f.H - 6, "text-anchor": "middle" }, sw < 30 ? MON_KURZ[i].charAt(0) : MON_KURZ[i]));
+      const g = el("g");
+      if (z.ist != null && z.art !== "vor" && z.art !== "offen") {
+        g.append(el("rect", { x: cx - bw / 2, y: y(z.ist), width: bw, height: Math.max(0, y(0) - y(z.ist)), rx: 2, class: z.art === "auffaellig" ? "b-auff" : z.art === "luecke" ? "b-luecke" : "b-pv" }));
+      }
+      if (z.erw != null) g.append(el("line", { x1: cx - bw / 2 - 3, x2: cx + bw / 2 + 3, y1: y(z.erw), y2: y(z.erw), class: "erw-l" }));
+      g.append(el("title", {}, `${MONATE[i]}: Erwartung ${pvKwh(z.erw)} kWh${z.art === "vor" ? ", keine Daten" : z.art === "offen" ? "" : `, Ist ${pvKwh(z.ist)} kWh`}`));
+      svg.append(g);
+    });
+  }
+  $("pvJahr").addEventListener("change", () => {
+    const id = pvId(), m = marke, j = Number($("pvJahr").value);
+    if (!id || !j) return;
+    $("pvErr").hidden = true; pvMsg("");
+    pvTabelleLeeren();                                     // bis die Antwort da ist, nichts vom vorherigen Jahr zeigen
+    pvVergleich(j, false).catch((e) => pvFehler(m, id, e));
+  });
+  // Eingabe: Dezimalkomma oder -punkt, Tausender mit Apostroph oder Leerzeichen. «1.234» ist mehrdeutig und wird abgelehnt.
+  function pvZahl(text) {
+    const t = String(text).trim().replace(/[\s'’]/g, "");
+    if (/^\d+\.\d{3}$/.test(t)) return { fehler: "mehrdeutig" };
+    const n = t.replace(",", ".");
+    if (!/^\d+(\.\d+)?$/.test(n)) return { fehler: "keine Zahl" };
+    const v = Number(n);
+    return v <= PV_MAX ? { v } : { fehler: "zu gross" };
+  }
+  $("fPvgis").addEventListener("submit", async (ev) => {
+    ev.preventDefault(); $("pvErr").hidden = true; pvMsg("");
+    const id = pvId(), m = marke;
+    if (!id || !admin) return;                             // Anlage noch nicht geladen: nichts senden
+    const werte = [];
+    for (let i = 0; i < 12; i++) {
+      const r = pvZahl($(`pvM${i + 1}`).value);
+      if (r.fehler) {
+        const text = r.fehler === "mehrdeutig" ? `${MONATE[i]}: «${$(`pvM${i + 1}`).value.trim()}» ist mehrdeutig. Tausender ohne Punkt schreiben (1234 oder 1'234), Dezimalstellen mit Komma.`
+          : r.fehler === "zu gross" ? `${MONATE[i]}: höchstens 10'000'000 kWh.` : `${MONATE[i]}: bitte eine Zahl in kWh eingeben, z. B. 1234,5.`;
+        showErr("pvErr", new Error(text)); $(`pvM${i + 1}`).focus();
+        return;
+      }
+      werte.push(r.v);
+    }
+    $("pvSpeichern").disabled = true;
+    try {
+      await rpc("pvgis_setzen", { p_anlage: id, p_kwh: werte });
+      if (m !== marke || pvId() !== id) return;
+      await pvVergleich(null, true);
+      if (m !== marke || pvId() !== id) return;
+      pvMsg("Gespeichert.");
+    } catch (e) { pvFehler(m, id, e); }
+    finally { if (m === marke) $("pvSpeichern").disabled = false; }
+  });
+  $("pvLoeschen").addEventListener("click", async () => {
+    const id = pvId(), m = marke;
+    if (!id || !admin) return;
+    if (!sure("pvLoeschen", "Wirklich alle 12 Werte löschen?")) return;
+    $("pvErr").hidden = true; pvMsg("");
+    try {
+      await rpc("pvgis_loeschen", { p_anlage: id });
+      if (m !== marke || pvId() !== id) return;
+      await pvVergleich(null, true);
+      if (m !== marke || pvId() !== id) return;
+      pvMsg("Erwartete Monatswerte gelöscht.");
+    } catch (e) { pvFehler(m, id, e); }
+  });
+
   /* ------------------------------------------------------------ Anmeldung */
   async function enter() {
     const a = anm;
@@ -854,7 +1052,7 @@
   });
   // Zweistufige Rückfragen («Wirklich?»): gelten nur für die Ansicht, in der sie gestellt wurden, und
   // nur einige Sekunden. Sonst löste ein einzelner Klick bei einer anderen Anlage die Aktion aus.
-  const SURE = { tokenNew: "Neuen Pi-Token erzeugen", fernUpdate: "Update auslösen", fernKonfigSenden: "Konfiguration senden", dokLoeschen: "Löschen" };
+  const SURE = { tokenNew: "Neuen Pi-Token erzeugen", fernUpdate: "Update auslösen", fernKonfigSenden: "Konfiguration senden", dokLoeschen: "Löschen", pvLoeschen: "Werte löschen" };
   const SURE_MS = 8000, sureT = {};
   function sureReset(nur) {
     for (const id of nur ? [nur] : Object.keys(SURE)) { clearTimeout(sureT[id]); $(id).dataset.sure = ""; $(id).textContent = SURE[id]; }
@@ -876,6 +1074,7 @@
     $("pAlarm").hidden = true; $("pCurtail").hidden = true;
     fernLeeren(); $("pFern").hidden = true;
     dokLeeren();                                         // bricht Laden und Hochladen ab, gibt Blob-Adressen frei
+    pvLeeren();                                          // Vergleich, Diagramm und eingegebene Werte
     $("pState").textContent = ""; $("pState").className = "pill";
     ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode"].forEach((id) => { $(id).value = ""; });
     // alle hidden-, disabled- und Knopfzustände wie beim ersten Laden der Seite

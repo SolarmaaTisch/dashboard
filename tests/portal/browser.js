@@ -781,6 +781,166 @@ function piRunde(token, ordner = piDir) {
   await wieFrisch("nach dem Abmelden aus einer Anlage mit Geräten");
   sql(`delete from public.anlagen where id = '${gId}'`);
 
+  // ================================================================ Stufe 4, Teil 2: Ertrag gegen Planung (PVGIS)
+  schritt = "Ertrag gegen Planung";
+  const P = "PVGIS-Anlage";
+  const heuteZ = sql("select to_char((now() at time zone 'Europe/Zurich')::date, 'YYYY-MM-DD')");
+  const Y = Number(heuteZ.slice(0, 4)), tagHeute = Number(heuteZ.slice(8, 10)), monatHeute = Number(heuteZ.slice(5, 7));
+  sql(`select set_config('request.jwt.claims', '{"sub":"${CHEF}","aal":"aal2"}', false); select public.anlage_anlegen('${P}')`);
+  const pId = sql(`select id from public.anlagen where name = '${P}'`);
+  sql(`select set_config('request.jwt.claims', '{"sub":"${CHEF}","aal":"aal2"}', false); select public.mitglied_setzen('${pId}', 'kunde@example.ch')`);
+  // Vorjahr: Anbindung am 10. März, jeden Tag 10 kWh, im Juni nur vom 1. bis 10.; dieses Jahr jeden Tag 10 kWh bis heute
+  // (heute zählt nicht). Erwartung (unten eingegeben): Mai 500 (auffällig), Dezember 1000,5 (auffällig).
+  sql(`insert into public.tageswerte (anlage_id, tag, pv_wh) select '${pId}', d::date, 10000
+       from generate_series(make_date(${Y - 1}, 3, 10), '${heuteZ}'::date, interval '1 day') d
+       where not (d::date between make_date(${Y - 1}, 6, 11) and make_date(${Y - 1}, 6, 30))`);
+  const pvZeilen = () => p.$$eval("#pvZeilen tr", (rs) => rs.map((r) => [...r.cells].map((c) => c.textContent.trim()).join("|").replace(/[’']/g, "'").replace(/[−]/g, "-")));
+  const pvAnfragen = [];
+  const pvMit = (r) => { if (/rpc\/pvgis_/.test(r.url())) pvAnfragen.push(`${new URL(r.url()).pathname.split("/").pop()} ${r.postData() || ""}`); };
+  p.on("request", pvMit);
+  const pvJahrWaehlen = async (j) => { await p.selectOption("#pvJahr", String(j)); await p.waitForFunction((jj) => document.getElementById("pvJahr").value === jj && !document.getElementById("pvVergleich").hidden && document.querySelectorAll("#pvZeilen tr").length === 13, String(j)); };
+
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant");
+  await oeffne(P); await p.waitForSelector("#pPvgis:not([hidden])");
+  await p.waitForSelector("#pvHinweis:not([hidden])");
+  ok("Solarmaa ohne Zwei-Faktor, ohne Werte: Karte mit Hinweis, ohne Formular und ohne Tabelle",
+    /noch keine erwarteten Monatswerte/.test(await p.textContent("#pvHinweis")) && /Zwei-Faktor/.test(await p.textContent("#pvHinweis"))
+    && (await p.isHidden("#fPvgis")) && (await p.isHidden("#pvVergleich")));
+  r = await direkt("/rest/v1/rpc/pvgis_setzen", { p_anlage: pId, p_kwh: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] });
+  ok("ohne Zwei-Faktor: Werte setzen direkt abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/pvgis_setzen/, "… als Fehlantwort gesehen");
+  await pruefen("PVGIS ohne Zwei-Faktor");
+  await p.fill("#mfaCode", "424242"); await p.tap("#fMfa button[type=submit]"); await p.waitForSelector("#mfaOk:not([hidden])");
+  await p.waitForSelector("#fPvgis:not([hidden])");
+  ok("nach Zwei-Faktor: Formular mit 12 leeren Feldern, kein «Werte löschen»",
+    (await p.$$eval("#fPvgis input", (is) => is.map((i) => i.value).join(""))) === "" && (await p.locator("#fPvgis input").count()) === 12 && (await p.isHidden("#pvLoeschen")));
+  await pruefen("PVGIS-Formular");
+  // Eingaben prüfen, bevor etwas hinausgeht
+  const EIN = ["100", "200", "300", "300", "500", "300", "310", " 310 ", "300", "310,0", "300", "1'000,5"];
+  for (let i = 0; i < 12; i++) await p.fill(`#pvM${i + 1}`, EIN[i]);
+  pvAnfragen.length = 0;
+  for (const [wert, muster] of [["abc", /März: bitte eine Zahl/], ["1.234", /März: «1\.234» ist mehrdeutig/], ["-5", /März: bitte eine Zahl/], ["10000001", /März: höchstens/], ["", /März: bitte eine Zahl/]]) {
+    await p.fill("#pvM3", wert); await p.tap("#pvSpeichern");
+    await p.waitForFunction((m) => !document.getElementById("pvErr").hidden && new RegExp(m).test(document.getElementById("pvErr").textContent), muster.source);
+    ok(`Eingabe «${wert}»: Meldung ohne Anfrage`, pvAnfragen.every((a) => !/pvgis_setzen/.test(a)), JSON.stringify(pvAnfragen));
+  }
+  await p.fill("#pvM3", "300");
+  await p.tap("#pvSpeichern");
+  await p.waitForSelector("#pvMsg:not([hidden])");
+  ok("gespeichert, mit Dezimalkomma und Tausender-Apostroph", sql(`select kwh::text from public.pvgis_erwartung where anlage_id = '${pId}'`) === "{100,200,300,300,500,300,310,310,300,310,300,1000.5}");
+  ok("… Formular zeigt die gespeicherten Werte, «Werte löschen» angeboten", (await p.inputValue("#pvM12")) === "1000,5" && (await p.isVisible("#pvLoeschen")) && (await p.isHidden("#pvErr")));
+  ok("… Vergleich für das laufende Jahr sichtbar", (await p.isVisible("#pvVergleich")) && (await p.inputValue("#pvJahr")) === String(Y));
+  ok("Jahresauswahl: vom laufenden Jahr bis zum ersten Datenjahr", JSON.stringify(await p.$$eval("#pvJahr option", (os) => os.map((o) => o.value))) === JSON.stringify([String(Y), String(Y - 1)]));
+  const fixHinweis = await p.textContent("#pvVergleich");
+  ok("fester Hinweis zu Ist, Abregelung und Messausfällen", fixHinweis.includes("Ist = vom Pi gemessene Produktion. Abregelung bei negativen Preisen und Messausfälle senken den Wert."));
+  // laufendes Jahr: laufender Monat bis gestern, anteilig
+  let zeilen = await pvZeilen();
+  const lauf = zeilen[monatHeute - 1];
+  ok("laufender Monat: anteilig bis gestern", tagHeute === 1 ? /^[A-ZÄ][a-zä]{2}\|[^|]+\|–\|\|$/.test(lauf) : new RegExp(`^[A-ZÄ][a-zä]{2}\\*\\|[^|]+\\|[^|]+\\|[^|]+\\|${tagHeute - 1}/${tagHeute - 1}$`).test(lauf), lauf);
+  if (monatHeute < 12) ok("künftige Monate: Erwartung, kein Ist", /^Dez\|1'001\|–\|\|$/.test(zeilen[11]), zeilen[11]);
+  const htmlJahr = await p.innerHTML("#pvZeilen");
+  await pruefen("PVGIS laufendes Jahr");
+  // Vorjahr: vor der Anbindung, Anbindungsmonat anteilig, auffällig, Lücken, bisher
+  await pvJahrWaehlen(Y - 1);
+  zeilen = await pvZeilen();
+  ok("Vorjahr: Monate vor der Anbindung «keine Daten», nie 0 %", zeilen[0] === "Jan|100|keine Daten" && zeilen[1] === "Feb|200|keine Daten", JSON.stringify(zeilen.slice(0, 2)));
+  ok("Anbindungsmonat: anteilig ab dem ersten Tag mit Daten", zeilen[2] === "Mär*|213|220|+3 %|22/22", zeilen[2]);
+  ok("Monat im Rahmen: Abweichung 0 %", zeilen[3] === "Apr|300|300|0 %|30/30", zeilen[3]);
+  ok("Monat mehr als 15 % unter der Erwartung: Abweichung", zeilen[4] === "Mai|500|310|-38 %|31/31", zeilen[4]);
+  ok("Monat mit Lücken: markiert, nicht bewertet", zeilen[5] === "Jun|300|100|Lücken|10/30", zeilen[5]);
+  ok("Dezember mit Dezimalwert", zeilen[11] === "Dez|1'001|310|-69 %|31/31", zeilen[11]);
+  ok("Zeile «bisher» kumuliert", zeilen[12] === "bisher|3'843|2'770|-28 %|277/297", zeilen[12]);
+  ok("Zeilenklassen: auffällig, Lücken, Summe", JSON.stringify(await p.$$eval("#pvZeilen tr", (rs) => rs.map((r) => r.className))) === JSON.stringify(["", "", "", "", "auff", "luecke", "", "", "", "", "", "auff", "summe auff"]));
+  ok("Hinweis «auffällig» nennt Monate und bisher", /Auffällig \(mehr als 15 % unter der Erwartung\): Mai .38 %, Dezember .69 %, bisher .28 %\./.test(await p.textContent("#pvAuffaellig")), await p.textContent("#pvAuffaellig"));
+  ok("Diagramm: 10 Ist-Balken (2 auffällig, 1 mit Lücken), 12 Erwartungsstriche",
+    (await p.locator("#chPvgis rect").count()) === 10 && (await p.locator("#chPvgis rect.b-auff").count()) === 2 && (await p.locator("#chPvgis rect.b-luecke").count()) === 1 && (await p.locator("#chPvgis line.erw-l").count()) === 12);
+  ok("Jahreswechsel: eigene Abfrage mit p_jahr", pvAnfragen.some((a) => a.includes(`"p_jahr":${Y - 1}`)));
+  await pruefen("PVGIS Vorjahr");
+  await p.setViewportSize({ width: 320, height: 640 });
+  await p.waitForTimeout(400);
+  await pruefen("PVGIS bei 320 px Breite");
+  const tabBreite = await p.$eval(".tab-wrap", (e) => [e.scrollWidth, e.clientWidth, ...[...e.querySelectorAll("tr.summe td")].map((td) => Math.round(td.getBoundingClientRect().width))]);
+  ok("bei 320 px: Tabelle ohne eigenes Scrollen", tabBreite[0] <= tabBreite[1] + 1, JSON.stringify(tabBreite));
+  await p.setViewportSize(devices["iPhone 13"].viewport);
+  await p.waitForTimeout(600);
+  ok("nach der Grössenänderung: Diagramm neu gezeichnet, Vorjahr bleibt", (await p.locator("#chPvgis rect").count()) === 10 && (await p.inputValue("#pvJahr")) === String(Y - 1));
+
+  // Wettläufe: Jahr gewechselt, bevor die Antwort fürs Vorjahr da ist
+  const langsamJahr = async (route) => { if ((route.request().postData() || "").includes(`"p_jahr":${Y - 1}`)) await new Promise((res) => setTimeout(res, 2500)); await route.continue().catch(() => {}); };
+  await pvJahrWaehlen(Y);
+  await p.route("**/rest/v1/rpc/pvgis_vergleich", langsamJahr);
+  await p.selectOption("#pvJahr", String(Y - 1));
+  ok("während das Vorjahr lädt: keine Zeilen des vorherigen Jahres", (await p.locator("#pvZeilen tr").count()) === 0);
+  await pvJahrWaehlen(Y);
+  await p.waitForTimeout(3000);                      // die verspätete Antwort fürs Vorjahr ist jetzt da
+  await p.unroute("**/rest/v1/rpc/pvgis_vergleich", langsamJahr);
+  ok("verspätete Antwort fürs Vorjahr überschreibt das gewählte Jahr nicht", (await p.inputValue("#pvJahr")) === String(Y) && (await p.innerHTML("#pvZeilen")) === htmlJahr);
+  // Wettläufe: Vergleich von P kommt erst, wenn Anlage A angezeigt wird (A hat keine Werte)
+  const langsamP = async (route) => { if ((route.request().postData() || "").includes(pId)) await new Promise((res) => setTimeout(res, 2500)); await route.continue().catch(() => {}); };
+  await p.route("**/rest/v1/rpc/pvgis_vergleich", langsamP);
+  await zurListe(); await oeffne(P); await zurListe(); await oeffne(A);
+  await p.waitForSelector("#pvHinweis:not([hidden])");
+  await p.waitForTimeout(3000);
+  await p.unroute("**/rest/v1/rpc/pvgis_vergleich", langsamP);
+  ok("verspäteter Vergleich von P erscheint nicht bei A", (await p.textContent("#pName")) === A && (await p.isHidden("#pvVergleich")) && (await p.locator("#pvZeilen tr").count()) === 0
+    && (await p.inputValue("#pvM12")) === "" && (await p.isHidden("#pvLoeschen")));
+  // Speichern bei A mit den Feldern, die nach dem Wechsel leer sind: nichts geht an P
+  pvAnfragen.length = 0;
+  await p.tap("#pvSpeichern");
+  await p.waitForSelector("#pvErr:not([hidden])");
+  ok("bei A: leeres Formular wird nicht gesendet, nichts an P", !pvAnfragen.some((a) => /pvgis_setzen/.test(a)) && sql(`select count(*) from public.pvgis_erwartung where anlage_id = '${aId}'`) === "0");
+  // Abmelden, während der Vergleich lädt
+  await zurListe();
+  await p.route("**/rest/v1/rpc/pvgis_vergleich", langsamP);
+  await oeffne(P);
+  await p.tap("#logout"); await p.waitForSelector("#vLogin:not([hidden])");
+  await p.waitForTimeout(3000);
+  await p.unroute("**/rest/v1/rpc/pvgis_vergleich", langsamP);
+  const pvRest = await p.evaluate(() => ({ zeilen: document.getElementById("pvZeilen").textContent, karte: document.getElementById("pPvgis").hidden, diagramm: document.getElementById("chPvgis").childNodes.length,
+    felder: [...document.querySelectorAll("#fPvgis input")].map((i) => i.value).join(""), jahre: document.getElementById("pvJahr").options.length }));
+  ok("Abmelden während der Vergleich lädt: nichts davon im Dokument", pvRest.zeilen === "" && pvRest.karte && pvRest.diagramm === 0 && pvRest.felder === "" && pvRest.jahre === 0, JSON.stringify(pvRest));
+  await wieFrisch("nach dem Abmelden aus dem PVGIS-Vergleich");
+  antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^401 /.test(a)));
+
+  // Kunde: sieht den Vergleich seiner Anlage, kein Formular; ohne Werte keine Karte
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant");
+  await oeffne(P); await p.waitForSelector("#pvVergleich:not([hidden])");
+  ok("Kunde: Vergleich ohne Formular, ohne «Werte löschen», ohne Hinweis", (await p.isHidden("#fPvgis")) && (await p.isHidden("#pvLoeschen")) && (await p.isHidden("#pvHinweis")));
+  await pvJahrWaehlen(Y - 1);
+  ok("Kunde: dieselbe Bewertung wie Solarmaa", (await pvZeilen())[12] === "bisher|3'843|2'770|-28 %|277/297");
+  r = await direkt("/rest/v1/rpc/pvgis_setzen", { p_anlage: pId, p_kwh: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] });
+  ok("Kunde: Werte setzen abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/pvgis_setzen/, "… als Fehlantwort gesehen");
+  await pruefen("Kunde mit PVGIS-Vergleich");
+  await zurListe(); await oeffne(A); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Kunde: Anlage ohne Werte zeigt keine Karte", await p.isHidden("#pPvgis"));
+  // Rückfall: Datenbank ohne die Funktion (404) -> Karte weg, Rest der Anlage intakt
+  await p.route("**/rest/v1/rpc/pvgis_vergleich", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"PGRST202","message":"Could not find the function public.pvgis_vergleich"}' }));
+  await zurListe(); await oeffne(P); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Rückfall (Kunde): ohne Funktion keine Karte, Anlage sonst intakt", (await p.isHidden("#pPvgis")) && (await p.locator("#pToday .tile").count()) > 0);
+  erwartet(/^404 POST \/rest\/v1\/rpc\/pvgis_vergleich/, "… die Abfrage lieferte wirklich 404");
+  await abmelden();
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant"); await oeffne(P); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Rückfall (Solarmaa): ohne Funktion keine Karte, kein Fehler", (await p.isHidden("#pPvgis")) && (await p.isHidden("#pvErr")));
+  erwartet(/^404 POST \/rest\/v1\/rpc\/pvgis_vergleich/, "… auch hier 404");
+  await p.unroute("**/rest/v1/rpc/pvgis_vergleich");
+  // Werte löschen: erst beim zweiten Tippen
+  await zurListe(); await oeffne(P); await p.waitForSelector("#fMfa:not([hidden])");
+  await p.fill("#mfaCode", "424242"); await p.tap("#fMfa button[type=submit]"); await p.waitForSelector("#mfaOk:not([hidden])");
+  await p.waitForSelector("#pvLoeschen:not([hidden])");
+  await p.tap("#pvLoeschen"); await p.waitForTimeout(500);
+  ok("Werte löschen: einmal tippen fragt nur nach", /Wirklich/.test(await p.textContent("#pvLoeschen")) && sql(`select count(*) from public.pvgis_erwartung where anlage_id = '${pId}'`) === "1");
+  await p.tap("#pvLoeschen");
+  await p.waitForSelector("#pvLoeschen", { state: "hidden" });
+  ok("zweites Tippen löscht: Tabelle weg, Hinweis, Felder leer", sql(`select count(*) from public.pvgis_erwartung where anlage_id = '${pId}'`) === "0"
+    && (await p.isHidden("#pvVergleich")) && /noch keine erwarteten Monatswerte/.test(await p.textContent("#pvHinweis")) && (await p.inputValue("#pvM1")) === ""
+    && /gelöscht/.test(await p.textContent("#pvMsg")));
+  await pruefen("PVGIS gelöscht");
+  await abmelden();
+  await wieFrisch("nach dem Abmelden aus der Anlage mit PVGIS-Formular");
+  p.off("request", pvMit);
+  sql(`delete from public.anlagen where id = '${pId}'`);
+
   // ---------------------------------------------------------------- Ältere Token-Erneuerung überschreibt Zwei-Faktor nicht
   const ctx2 = await browser.newContext({ ...devices["iPhone 13"] });
   const q = await ctx2.newPage();
