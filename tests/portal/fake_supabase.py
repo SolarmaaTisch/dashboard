@@ -48,9 +48,15 @@ RPC = {"ist_admin": [], "hat_2fa": [],
        "dokument_aendern": [("p_id", "uuid"), ("p_titel", "text"), ("p_kategorie", "text"), ("p_sichtbar", "boolean")],
        "dokument_loeschen_beginnen": [("p_id", "uuid")], "dokument_loeschen": [("p_id", "uuid")],
        "pvgis_setzen": [("p_anlage", "uuid"), ("p_kwh", "numeric[]")], "pvgis_loeschen": [("p_anlage", "uuid")],
-       "pvgis_vergleich": [("p_anlage", "uuid"), ("p_jahr", "int")]}
+       "pvgis_vergleich": [("p_anlage", "uuid"), ("p_jahr", "int")],
+       "wartung_liste": [("p_anlage", "uuid")],
+       "wartung_setzen": [("p_id", "uuid"), ("p_anlage", "uuid"), ("p_name", "text"), ("p_intervall", "int"),
+                          ("p_letztes", "date"), ("p_sichtbar", "boolean")],
+       "wartung_loeschen": [("p_id", "uuid")],
+       "wartung_erledigt": [("p_id", "uuid"), ("p_datum", "date"), ("p_bemerkung", "text")],
+       "wartung_verlauf": [("p_arbeit", "uuid")], "wartung_faellig": [("p_tage_voraus", "int")]}
 VOID = {"anlage_loeschen", "pi_ergebnis", "pi_konfig", "dokument_aendern", "dokument_loeschen_beginnen", "dokument_loeschen",
-        "pvgis_setzen", "pvgis_loeschen"}
+        "pvgis_setzen", "pvgis_loeschen", "wartung_loeschen", "wartung_erledigt"}
 STORAGE = "/storage/v1/object/"
 DATEIEN = Path(tempfile.mkdtemp(prefix="smstorage."))      # im TMPDIR von run.sh, wird dort weggeräumt
 ID = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -92,7 +98,10 @@ def q(v) -> str:
 
 def arg(v, typ: str) -> str:
     """Wert aus dem JSON-Text eines Funktionsaufrufs als SQL-Ausdruck. Listen (z. B. numeric[]) Element für
-    Element umgewandelt wie bei PostgREST: Text, der keine Zahl ist, scheitert mit 22P02; keine Liste mit 22023."""
+    Element umgewandelt wie bei PostgREST: Text, der keine Zahl ist, scheitert mit 22P02; keine Liste mit 22023.
+    JSON null wird SQL null (wie bei PostgREST; ein fehlender Schlüssel lässt dagegen den Standardwert gelten)."""
+    if v is None:
+        return f"null::{typ}"
     if typ == "jsonb":
         return f"{q(json.dumps(v))}::jsonb"
     if typ.endswith("[]"):
@@ -251,7 +260,7 @@ class H(BaseHTTPRequestHandler):
             fn = u.path[13:]
             if fn not in RPC:
                 return self.out(404, {"code": "PGRST202", "message": f"Funktion {fn} nicht gefunden"})
-            args = ", ".join(f"{k} => {arg(body[k], t)}" for k, t in RPC[fn] if k in body and body[k] is not None)
+            args = ", ".join(f"{k} => {arg(body[k], t)}" for k, t in RPC[fn] if k in body)
             try:
                 if fn in VOID:
                     sql(c, f"select public.{fn}({args})")

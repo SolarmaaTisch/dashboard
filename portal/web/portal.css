@@ -129,3 +129,14 @@ select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .chart .b-auff { fill: var(--red); } .chart .b-luecke { fill: rgba(255, 107, 0, 0.35); }
 .chart .erw-l { stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; }
 .lg.erw::before { background: var(--ink); height: 3px; vertical-align: middle; } .lg.luecke::before { background: rgba(255, 107, 0, 0.35); } .lg.auff::before { background: var(--red); }
+/* Wartung */
+.wt { flex: 1 1 100%; min-width: 0; }
+.wt b { overflow-wrap: anywhere; margin-right: 6px; }
+.wt .pill { margin-right: 6px; }
+.wt-knoepfe { flex: 1 1 100%; }
+.wt-form { border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; background: var(--bg); min-width: 0; }
+.wt-form:focus { outline: none; } .wt-form:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.wt-form h3 { margin-top: 0; overflow-wrap: anywhere; }
+.wt-form .list li span { overflow-wrap: anywhere; }
+.plant .p-wt { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill.wt-pille { white-space: normal; }

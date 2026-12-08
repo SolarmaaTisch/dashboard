@@ -153,6 +153,35 @@
       <p class="muted small" id="pvMsg" role="status" hidden></p>
       <p class="err" id="pvErr" role="alert" hidden></p>
     </div>
+    <div class="card" id="pWartung" hidden>
+      <h2>Wartung</h2>
+      <p class="muted small" id="wtHinweis" hidden></p>
+      <ul class="list" id="wtListe"></ul>
+      <form class="wt-form" id="fWtErledigt" tabindex="-1" hidden novalidate>
+        <h3 id="wtErledigtTitel"></h3>
+        <label for="wtDatum">Erledigt am</label><input id="wtDatum" type="date" autocomplete="off">
+        <label for="wtBemerkung">Bemerkung (optional, nur für Solarmaa sichtbar)</label><input id="wtBemerkung" maxlength="500" autocomplete="off">
+        <div class="row mt"><button class="btn primary" type="submit" id="wtErledigtOk">Erledigt eintragen</button><button class="btn ghost" type="button" id="wtErledigtZu">Abbrechen</button></div>
+      </form>
+      <div class="wt-form" id="wtVerlauf" tabindex="-1" hidden>
+        <h3 id="wtVerlaufTitel"></h3>
+        <ul class="list" id="wtVerlaufListe"></ul>
+        <div class="row"><button class="btn ghost" type="button" id="wtVerlaufZu">Schliessen</button></div>
+      </div>
+      <form class="wt-form" id="fWt" tabindex="-1" hidden novalidate>
+        <h3 id="wtFormTitel">Neue Arbeit</h3>
+        <div class="row" id="wtVorschlaege"><span class="muted small">Vorschläge:</span><button class="btn ghost" type="button" data-name="Anlagecheck">Anlagecheck</button><button class="btn ghost" type="button" data-name="Reinigung">Reinigung</button></div>
+        <label for="wtName">Name</label><input id="wtName" maxlength="80" autocomplete="off">
+        <label for="wtIntervall">Intervall in Monaten (1 bis 120)</label><input id="wtIntervall" inputmode="numeric" maxlength="3" autocomplete="off">
+        <label for="wtLetztes">Zuletzt erledigt am (leer: unbekannt)</label><input id="wtLetztes" type="date" autocomplete="off">
+        <label for="wtSichtbar">Sichtbar für</label><select id="wtSichtbar"><option value="true" selected>auch für Kunde</option><option value="false">nur Solarmaa</option></select>
+        <div class="row mt"><button class="btn primary" type="submit" id="wtSpeichern">Speichern</button><button class="btn ghost" type="button" id="wtFormZu">Abbrechen</button><button class="btn ghost" type="button" id="wtLoeschen" hidden>Löschen</button></div>
+      </form>
+      <div class="row mt"><button class="btn ghost" type="button" id="wtNeu" hidden>Neue Arbeit</button></div>
+      <p class="muted small">Fällig am = zuletzt erledigt + Intervall. «Bald fällig»: in den nächsten 30 Tagen.</p>
+      <p class="muted small" id="wtMsg" role="status" hidden></p>
+      <p class="err" id="wtErr" role="alert" hidden></p>
+    </div>
     <div class="card" id="pDoku" hidden>
       <h2>Dokumente</h2>
       <p class="muted small" id="dokHinweis" hidden></p>
