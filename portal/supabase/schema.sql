@@ -841,12 +841,15 @@ language sql immutable set search_path = pg_catalog as $$
 $$;
 
 -- Arbeiten einer Anlage für die Seite: { heute, arbeiten: [ {id, name, intervall_monate, letztes_datum,
--- faellig_am, status, sichtbar_kunde} ] }. Kunde nur eigene Anlage und nur Arbeiten mit sichtbar_kunde;
--- Solarmaa jede Anlage und alle Arbeiten (lesen auch ohne Zwei-Faktor, wie die Anlage selbst). Bemerkungen und
--- wer erledigt hat, stehen nie darin.
+-- faellig_am, status, sichtbar_kunde} ] }. Kunde nur eigene Anlage und nur Arbeiten mit sichtbar_kunde.
+-- Solarmaa jede Anlage; interne Arbeiten («nur Solarmaa») nur mit Zwei-Faktor (wie interne Dokumente, E8).
+-- Ohne Zwei-Faktor sagt intern_verborgen (nur für Solarmaa) bloss, ob es solche gibt (keine Zahl, keine Namen).
+-- Bemerkungen und wer erledigt hat, stehen nie darin.
 create or replace function public.wartung_liste(p_anlage uuid)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
-declare v_heute date := public.wartung_heute(); v_admin boolean := public.ist_admin(); v jsonb;
+declare
+  v_heute date := public.wartung_heute(); v_admin boolean := public.ist_admin();
+  v_intern boolean := public.ist_admin() and public.hat_2fa(); v jsonb; v_kopf jsonb;
 begin
   if auth.uid() is null or p_anlage is null or not public.darf_anlage(p_anlage) then
     raise exception 'kein Zugriff' using errcode = '42501';
@@ -858,8 +861,13 @@ begin
     into v
     from (select a.*, public.wartung_faellig_am(a.letztes_datum, a.intervall_monate) as faellig
             from public.wartung_arbeiten a
-           where a.anlage_id = p_anlage and (v_admin or a.sichtbar_kunde)) x;
-  return jsonb_build_object('heute', v_heute, 'arbeiten', v);
+           where a.anlage_id = p_anlage and (v_intern or a.sichtbar_kunde)) x;
+  v_kopf := jsonb_build_object('heute', v_heute, 'arbeiten', v);
+  if v_admin then
+    v_kopf := v_kopf || jsonb_build_object('intern_verborgen', not v_intern and exists (
+      select 1 from public.wartung_arbeiten where anlage_id = p_anlage and not sichtbar_kunde));
+  end if;
+  return v_kopf;
 end;
 $$;
 

@@ -85,14 +85,23 @@ select t.gleich('Status: ohne Datum', public.wartung_status(null, '2027-03-10', 
 select t.gleich('Name getrimmt gespeichert, Sichtbarkeit null = sichtbar',
                 (select (select name from public.wartung_arbeiten where id = :'a_monat') || '/' || (select sichtbar_kunde from public.wartung_arbeiten where id = :'a_ohne')), 'Monatsende/true'::text);
 
--- Liste für Solarmaa (auch ohne Zwei-Faktor): alle Arbeiten der Anlage
+-- Liste für Solarmaa ohne Zwei-Faktor: interne Arbeiten verborgen, nur der Hinweis, dass es sie gibt
 select t.als(:'chef', 'aal1');
+select t.gleich('Solarmaa ohne Zwei-Faktor: 4 Arbeiten ohne «nur Solarmaa», intern_verborgen = true',
+                (select string_agg(e ->> 'name', ',' order by e ->> 'name') || '/' || (j ->> 'intern_verborgen')
+                   from (select public.wartung_liste(:'w_id'::uuid) j) x, jsonb_array_elements(j -> 'arbeiten') e group by j),
+                'Bald,Monatsende,Ohne Datum,Schaltjahr/true'::text);
+select t.gleich('Solarmaa ohne Zwei-Faktor, Anlage ohne interne Arbeit: intern_verborgen = false',
+                public.wartung_liste(:'z_id'::uuid) ->> 'intern_verborgen', 'false'::text);
+-- Liste für Solarmaa mit Zwei-Faktor: alle Arbeiten der Anlage
+select t.als(:'chef', 'aal2');
 create temp table l as select public.wartung_liste(:'w_id'::uuid) as j;
 create function pg_temp.arb(j jsonb, n text) returns jsonb language sql as $$
   select e from jsonb_array_elements(j -> 'arbeiten') e where e ->> 'name' = n
 $$;
 select t.gleich('Liste: heute in Europe/Zurich', (select j ->> 'heute' from l), :'heute'::text);
-select t.gleich('Solarmaa ohne Zwei-Faktor sieht alle 5 Arbeiten (auch «nur Solarmaa»)', (select jsonb_array_length(j -> 'arbeiten') from l), 5);
+select t.gleich('Solarmaa mit Zwei-Faktor sieht alle 5 Arbeiten (auch «nur Solarmaa»), intern_verborgen = false',
+                (select jsonb_array_length(j -> 'arbeiten') || '/' || (j ->> 'intern_verborgen') from l), '5/false'::text);
 select t.gleich('Monatsende: 31.01. + 1 Monat, überfällig',
                 (select (e ->> 'faellig_am') || '/' || (e ->> 'status') from l, pg_temp.arb(j, 'Monatsende') e), '2026-02-28/ueberfaellig'::text);
 select t.gleich('Schaltjahr: 29.02.2024 + 12 Monate = 28.02.2025, überfällig',
@@ -114,6 +123,7 @@ select t.als(:'kunde');
 select t.gleich('Kunde sieht 4 sichtbare Arbeiten seiner Anlage (ohne «nur Solarmaa»)',
                 (select string_agg(e ->> 'name', ',' order by e ->> 'name') from jsonb_array_elements(public.wartung_liste(:'w_id'::uuid) -> 'arbeiten') e),
                 'Bald,Monatsende,Ohne Datum,Schaltjahr'::text);
+select t.gleich('Kunde: kein Hinweis auf interne Arbeiten (Schlüssel fehlt)', public.wartung_liste(:'w_id'::uuid) ? 'intern_verborgen', false);
 select t.gleich('Kunde mit zwei Anlagen: zweite Anlage zeigt nur ihre Arbeit',
                 (select string_agg(e ->> 'name', ',') from jsonb_array_elements(public.wartung_liste(:'z_id'::uuid) -> 'arbeiten') e), 'Zweite Anlage'::text);
 select t.scheitert('Kunde: Liste einer fremden Anlage', format($$select public.wartung_liste(%L)$$, :'f_id'), '42501');
