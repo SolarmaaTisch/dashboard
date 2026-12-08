@@ -248,7 +248,7 @@ Neue Spalten: `messwerte.ev_w` (Auto, Summe der Wallboxen, 5-Minuten-Mittel), `t
 
 ## Ertrag gegen Planung (PVGIS, Stufe 4, Teil 2)
 
-> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein Pi-Code: Das Ist kommt aus den Tageswerten, die die Pis schon melden.
+> **Stand (08.12.2026):** ausgeliefert am 08.12.2026 (Datenbank eingespielt, Portal aus `stabil` a8254c0 veröffentlicht; Test-Pi meldet danach weiter). Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein Pi-Code: Das Ist kommt aus den Tageswerten, die die Pis schon melden.
 
 Solarmaa trägt pro Anlage 12 erwartete Monatswerte (kWh) aus der eigenen PVGIS-Planung ein. Es gibt keinen automatischen Abruf bei PVGIS. Ein Satz Werte gilt für alle Jahre.
 
