@@ -831,7 +831,8 @@
   const PV_MAX = 10000000;                                 // wie in der Datenbank: 10 GWh pro Monat
   const nfAbw = new Intl.NumberFormat(L, { maximumFractionDigits: 0, signDisplay: "exceptZero" });
   const nfEin = new Intl.NumberFormat(L, { maximumFractionDigits: 3 });   // Formular und Rückfrage: volle Genauigkeit
-  const PV_GRENZE = -15, PV_AB_TAG = 10;                   // auffällig unter -15 % (gerundet); laufender Monat ab dem 10.
+  const PV_GRENZE = -15, PV_AB_TAG = 10, PV_MIN_TAGE = 9; // auffällig unter -15 % (gerundet); laufender Monat ab dem 10.;
+                                                           // jeder Monat erst ab 9 Tagen mit Daten (z. B. Monat der Anbindung)
   // pv.ein: im Formular angezeigte Werte (Text und Zahl), pv.frage: Werte, für die die Rückfrage gestellt wurde
   const pv = { id: null, nr: 0, d: null, zeilen: null, ein: [], frage: null };
   const pvId = () => (pv.id && pv.id === anlage && anlage === current ? pv.id : null);
@@ -890,15 +891,15 @@
     pvZeigen(d, felder);
   }
   // Ein Monat: art = offen (noch kein abgeschlossener Tag), vor (vor der Anbindung), luecke (Daten an weniger als
-  // 90 % der Tage seit der Anbindung, nicht bewertet), frueh (laufender Monat vor dem 10.: Abweichung angezeigt, nie
-  // auffällig), ok oder auffaellig. Verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.
+  // 90 % der Tage seit der Anbindung, nicht bewertet), frueh (laufender Monat vor dem 10. oder weniger als 9 Tage mit
+  // Daten: Abweichung angezeigt, nie auffällig, nicht in der Jahreszeile), ok oder auffaellig. Verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.
   // Bei Lücken steht die Erwartung für die Tage seit der Anbindung bis gestern (zeigt, wie viel fehlt).
   function pvBewerten(erwMonat, ist, mitDaten, basis, gesamt, frueh) {
     if (!basis) return { art: "vor", erw: erwMonat, ist: null };
     if (mitDaten < 0.9 * basis) return { art: "luecke", erw: erwMonat == null ? null : (erwMonat * basis) / gesamt, ist, mitDaten, basis };
     const erw = erwMonat == null ? null : (erwMonat * mitDaten) / gesamt;
     const abw = erw > 0 ? abwRunden((100 * ((ist || 0) - erw)) / erw) : null;
-    return { art: frueh ? "frueh" : abw != null && abw < PV_GRENZE ? "auffaellig" : "ok", erw, ist: ist || 0, abw, mitDaten, basis, anteilig: mitDaten < gesamt };
+    return { art: frueh || mitDaten < PV_MIN_TAGE ? "frueh" : abw != null && abw < PV_GRENZE ? "auffaellig" : "ok", erw, ist: ist || 0, abw, mitDaten, basis, anteilig: mitDaten < gesamt };
   }
   // Jahreszeile: nur bewertete Monate (ok, auffällig), Ist gegen die Summe ihrer anteiligen Erwartungen.
   function pvJahrBewerten(zeilen) {

@@ -954,8 +954,23 @@ function piRunde(token, ordner = piDir) {
     && nb.auff === `Auffällig (mehr als 15 % unter der Erwartung): Februar -16 %, Mai -66 %, ${Y} bis gestern -18 %.`, JSON.stringify([nb.zeilen[12], nb.auff]));
   nb = await nachgebildet(nachbild(Y, `${Y}-01-05`, [{ ist_kwh: 10, tage_mit_daten: 4, tage_im_monat: 4, tage_seit_anbindung: 4 }, ...Array(11).fill(offen)]), Y - 1);
   ok("am 5. Januar: Januar nicht bewertet, Jahreszeile «keine Bewertung»", nb.zeilen[0] === "Jan*|129|10.0|-92 %|4/4" && nb.klassen[0] === "frueh" && nb.zeilen[12] === `${Y} bis gestern|–|keine Bewertung` && nb.auff === "", JSON.stringify(nb));
+  // Monat der Anbindung (Oktober des Vorjahres): mit 1 und 4 Tagen nicht bewertet, mit 9 Tagen bewertet; Ist jeweils 40 % der anteiligen Erwartung
+  const anb = (n) => nachbild(vj, `${Y}-01-20`, Array.from({ length: 12 }, (_, i) => (i < 9 ? { ist_kwh: null, tage_mit_daten: 0, tage_im_monat: tageIm(vj, i + 1), tage_seit_anbindung: 0 }
+    : i === 9 ? { ist_kwh: Math.round((400 * n) / 31 * 1000) / 1000, tage_mit_daten: n, tage_im_monat: 31, tage_seit_anbindung: n } : voll(vj, i + 1, 990))));
+  let wahlAnb = Y - 1;                                // jedes Mal ein anderes Jahr als das angezeigte wählen
+  for (const n of [1, 4, 9]) {
+    nb = await nachgebildet(await anb(n), wahlAnb); wahlAnb = Y;
+    if (n < 9) {
+      const okt = { 1: "Okt*|32.3|12.9|-60 %|1/1", 4: "Okt*|129|51.6|-60 %|4/4" }[n];
+      ok(`Anbindungsmonat mit ${n} Tag(en): Abweichung grau, nicht auffällig, nicht in der Jahreszeile`, nb.zeilen[9] === okt
+        && nb.klassen[9] === "frueh" && nb.zeilen[12] === `${vj}|2'000|1'980|-1 %|61/61` && nb.auff === "", JSON.stringify(nb));
+    } else {
+      ok("Anbindungsmonat mit 9 Tagen: bewertet, auffällig, in der Jahreszeile", nb.zeilen[9] === "Okt*|290|116|-60 %|9/9" && nb.klassen[9] === "auff"
+        && nb.zeilen[12] === `${vj}|2'290|2'096|-8 %|70/70` && nb.auff === "Auffällig (mehr als 15 % unter der Erwartung): Oktober -60 %.", JSON.stringify(nb));
+    }
+  }
   await pruefen("PVGIS nachgebildet");
-  await pvJahrWaehlen(Y - 1);
+  await pvJahrWaehlen(Y); await pvJahrWaehlen(Y - 1);
 
   // Wettläufe: Jahr gewechselt, bevor die Antwort fürs Vorjahr da ist
   const langsamJahr = async (route) => { if ((route.request().postData() || "").includes(`"p_jahr":${Y - 1}`)) await new Promise((res) => setTimeout(res, 2500)); await route.continue().catch(() => {}); };
