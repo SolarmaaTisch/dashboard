@@ -245,6 +245,32 @@ Neue Spalten: `messwerte.ev_w` (Auto, Summe der Wallboxen, 5-Minuten-Mittel), `t
 - Geprüft, nur lokal: Datenbankregeln und Bereinigung (`tests/portal/test_geraete.sql`) auf neuer und hochgezogenen Datenbanken; echter Pi-Code (Demo) gegen die Attrappe (`pi_ablauf.py`); Seite im Handy-Format mit zwei Wallboxen (eine ohne Daten), HTML im Gerätenamen, ohne und mit Batterie, 320 px Breite, Datenbank ohne `ev_w` (`browser.js`).
 - Nicht geprüft: echte Wallboxen und Stecker (L5), das Einspielen am echten Projekt, die Antwort von PostgREST bei fehlender Spalte (angenommen 400, wie in der PostgREST-Doku).
 
+## Ertrag gegen Planung (PVGIS, Stufe 4, Teil 2)
+
+> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein Pi-Code: Das Ist kommt aus den Tageswerten, die die Pis schon melden.
+
+Solarmaa trägt pro Anlage 12 erwartete Monatswerte (kWh) aus der eigenen PVGIS-Planung ein. Es gibt keinen automatischen Abruf bei PVGIS. Ein Satz Werte gilt für alle Jahre.
+
+- **Karte «Ertrag gegen Planung»** in der Anlage: Jahresauswahl (vom ersten Jahr mit Daten bis heute), Diagramm (Balken = Ist, Strich = Erwartung) und Tabelle mit Monat, Erwartet, Ist, Abweichung in % und «Tage mit Daten / Tage», dazu die Zeile «bisher» (kumuliert über alle Monate seit der Anbindung bis gestern).
+- **Ist** = Summe der vom Pi gemessenen Tagesproduktion (`tageswerte.pv_wh`), nur bis gestern; «heute» gilt in Europe/Zurich. Fester Hinweis in der Karte: Abregelung bei negativen Preisen und Messausfälle senken den Wert.
+- **Laufender Monat** (und der Monat der Anbindung) wird gegen die anteilige Erwartung verglichen: Monatswert × Tage bis gestern (bzw. ab dem ersten Tag mit Daten) / Tage des Monats. Solche Monate tragen einen Stern.
+- **Bewertung** (Entscheid F6): «auffällig», wenn mehr als 15 % unter der Erwartung **und** an mindestens 90 % der Tage Daten vorliegen (Zahl rot, Hinweis unter der Tabelle). Monate mit Daten an weniger als 90 % der Tage heissen «Lücken» und werden nicht bewertet. Monate vor der Anbindung zeigen «keine Daten», nie 0 %. Dieselbe Regel gilt für «bisher».
+- **Wer sieht was:** Kunden sehen den Vergleich ihrer Anlage, aber kein Formular; ohne eingetragene Werte sehen sie die Karte nicht. Solarmaa sieht die Karte immer; Eintragen, Ändern und «Werte löschen» nur mit Zwei-Faktor (sonst ein Hinweis). Das Formular nimmt Dezimalkomma oder -punkt und Tausender mit Apostroph an; «1.234» lehnt es als mehrdeutig ab.
+- **Datenbank:** Tabelle `pvgis_erwartung` (eine Zeile pro Anlage, `kwh` mit genau 12 Werten von 0 bis 10 000 000 kWh, wird mit der Anlage gelöscht; `geaendert_von` für niemanden per REST lesbar). Schreiben nur über `pvgis_setzen()` und `pvgis_loeschen()` (Solarmaa mit Zwei-Faktor, die Funktionen prüfen das selbst). `pvgis_vergleich(anlage, jahr)` liefert pro Monat Erwartung, Ist, Tage mit Daten, Tage bis gestern, Tage des Monats und Tage seit der Anbindung sowie das erste Datum mit Daten; Kunden nur für die eigene Anlage, sonst niemand. Bewertet wird in der Seite.
+- **Rückfall:** Kennt die Datenbank `pvgis_vergleich()` noch nicht (404), blendet die Seite die Karte aus; alles andere läuft.
+
+### Auslieferung (Reihenfolge einhalten)
+
+1. `portal/supabase/schema.sql` im Supabase-Projekt einspielen (SQL Editor). Neu sind nur die Tabelle `pvgis_erwartung` mit ihrer Leseregel und vier Funktionen; Bestand, bisherige Seite und Pis laufen unverändert weiter (geprüft mit `tests/portal/run.sh`, Abschnitt «Eingespielte Datenbank (Stufe 4, Teil 1) hochziehen», auf dem seit 08.12.2026 eingespielten Stand fd5bc5c).
+2. Kontrolle: Bei einer Anlage, die sich meldet, steigt `letzter_kontakt` weiter (Table Editor → `anlagen`). Bleibt er stehen, Seite nicht veröffentlichen und melden.
+3. Portal-Seite von `stabil` veröffentlichen. In umgekehrter Reihenfolge fehlt nur die Karte (Rückfall, siehe oben).
+4. Pro Anlage die 12 Monatswerte aus der PVGIS-Planung eintragen (Solarmaa-Konto mit Zwei-Faktor).
+
+### Geprüft und nicht geprüft (PVGIS)
+
+- Geprüft, nur lokal: Rechte, Prüfung der Werte (11/13 Werte, negativ, über 10 GWh, null, NaN, Text, zweidimensional) und Rechnung (Jahreswechsel, Februar im Schaltjahr, Monat mit Lücken, Jahr vor der Anbindung, laufender Monat, Tag in der Zukunft) in `tests/portal/test_pvgis.sql` auf neuer und allen hochgezogenen Datenbanken; Seite im Handy-Format (auch 320 px) mit Eingabe, Ablehnungen, Anzeige, Jahreswechsel, Kunde ohne Formular, Rückfall, verspäteten Antworten und Abmelden während des Ladens (`browser.js`).
+- Nicht geprüft: das Einspielen am echten Projekt; wie PostgREST eine JSON-Liste in `numeric[]` umwandelt (nach Doku angenommen: Liste von Zahlen geht, Text scheitert mit 400; die Attrappe bildet das nach); ob die Tagessummen der Pis über Monate vollständig genug für eine Bewertung sind (Messausfälle erscheinen als «Lücken»).
+
 ## Vor dem Start mit echten Kunden
 
 - Supabase: bezahlten Plan prüfen (Sicherungen, kein Stilllegen bei Inaktivität), Region bestätigen.
