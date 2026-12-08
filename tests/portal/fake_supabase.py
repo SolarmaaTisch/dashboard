@@ -54,7 +54,10 @@ RPC = {"ist_admin": [], "hat_2fa": [],
                           ("p_letztes", "date"), ("p_sichtbar", "boolean")],
        "wartung_loeschen": [("p_id", "uuid")],
        "wartung_erledigt": [("p_id", "uuid"), ("p_datum", "date"), ("p_bemerkung", "text")],
-       "wartung_verlauf": [("p_arbeit", "uuid")], "wartung_faellig": [("p_tage_voraus", "int")]}
+       "wartung_verlauf": [("p_arbeit", "uuid")], "wartung_faellig": [("p_tage_voraus", "int")],
+       "nachricht_senden": [("p_anlage", "uuid"), ("p_text", "text")],
+       "nachrichten_liste": [("p_anlage", "uuid"), ("p_vor", "timestamptz"), ("p_anzahl", "int")],
+       "nachrichten_gelesen": [("p_anlage", "uuid"), ("p_bis", "timestamptz")], "nachrichten_ungelesen": []}
 VOID = {"anlage_loeschen", "pi_ergebnis", "pi_konfig", "dokument_aendern", "dokument_loeschen_beginnen", "dokument_loeschen",
         "pvgis_setzen", "pvgis_loeschen", "wartung_loeschen", "wartung_erledigt"}
 STORAGE = "/storage/v1/object/"

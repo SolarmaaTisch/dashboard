@@ -109,8 +109,15 @@
     return (n ? `<span class="pill wt-pille ${f.ueb ? "bad" : "warn"}">${n === 1 ? "1 Wartung" : `${nf0.format(n)} Wartungen`} ${f.ueb === n ? "überfällig" : `fällig${f.ueb ? `, davon ${nf0.format(f.ueb)} überfällig` : ""}`}</span>` : "")
       + (f.ohne ? `<span class="pill wt-pille off">${nf0.format(f.ohne)} ohne Datum</span>` : "");
   };
+  // Neue Nachrichten pro Anlage (Kunde: von Solarmaa; Solarmaa mit Zwei-Faktor: von Kunden). 404 (alte Datenbank):
+  // keine Zeichen; anderer Fehler: Hinweis, damit es nicht aussieht, als gäbe es nichts Neues.
+  const nmUngelesen = () => rpc("nachrichten_ungelesen").catch((e) => {
+    if (e.status === 401 || e.veraltet) throw e;
+    return e.status === 404 ? null : { fehler: true };
+  });
+  const nmPille = (n) => `<span class="pill nm-pille">${n === 1 ? "1 neue Nachricht" : `${nf0.format(n)} neue Nachrichten`}</span>`;
   async function loadList() {
-    const m = marke, [neu, wf] = await Promise.all([get(`anlagen?select=${COLS}&order=name`), admin ? wtFaellig() : null]);
+    const m = marke, [neu, wf, nu] = await Promise.all([get(`anlagen?select=${COLS}&order=name`), admin ? wtFaellig() : null, nmUngelesen()]);
     if (m !== marke) return;
     plants = neu;
     $("listErr").hidden = true;
@@ -119,14 +126,19 @@
     const fae = new Map((Array.isArray(wf) ? wf : []).filter((x) => x && plants.some((p) => p.id === x.anlage_id))
       .map((x) => [x.anlage_id, { ueb: wtZahl(x.ueberfaellig), bald: wtZahl(x.bald), ohne: wtZahl(x.ohne_datum) }]));
     const summe = (k) => [...fae.values()].reduce((a, x) => a + x[k], 0);
+    const nachr = new Map((Array.isArray(nu) ? nu : []).filter((x) => x && plants.some((p) => p.id === x.anlage_id) && nmZahl(x.anzahl))
+      .map((x) => [x.anlage_id, nmZahl(x.anzahl)]));
+    const nmSumme = nu && nu.fehler ? '<span class="pill nm-pille warn">Neue Nachrichten konnten nicht geprüft werden</span>'
+      : plants.length > 1 && nachr.size ? nmPille([...nachr.values()].reduce((a, n) => a + n, 0)) : "";
     const wtSumme = wf && wf.fehler ? '<span class="pill wt-pille warn">Wartungsstand konnte nicht geladen werden</span>' : wtPillen({ ueb: summe("ueb"), bald: summe("bald"), ohne: summe("ohne") });
     $("summary").innerHTML = (plants.length > 1 ? `<span class="pill">${plants.length} Anlagen</span><span class="pill ok">${on.length} online</span>${plants.length - on.length ? `<span class="pill off">${plants.length - on.length} offline</span>` : ""}${bad.length ? `<span class="pill bad">${bad.length} mit Störung</span>` : ""}<span class="pill">Produktion jetzt ${fmtW(pv)}</span>` : "")
-      + wtSumme;
+      + wtSumme + nmSumme;
     $("empty").hidden = plants.length > 0 || admin;
     $("plants").innerHTML = plants.map((p) => `<button class="plant" data-id="${esc(p.id)}">
         <span class="p-top"><span><span class="p-name">${esc(p.name)}</span><br><span class="muted small">${esc(p.ort)}${p.kwp ? ` · ${nf1.format(p.kwp)} kWp` : ""}</span></span>${statePill(p)}</span>
         <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>${fae.get(p.id) && wtPillen(fae.get(p.id)) ? `
-        <span class="p-wt">${wtPillen(fae.get(p.id))}</span>` : ""}
+        <span class="p-wt">${wtPillen(fae.get(p.id))}</span>` : ""}${nachr.get(p.id) ? `
+        <span class="p-nm">${nmPille(nachr.get(p.id))}</span>` : ""}
       </button>`).join("");
     $("plants").querySelectorAll(".plant").forEach((b) => b.addEventListener("click", () => openPlant(b.dataset.id)));
     if (admin && listMfaMarke !== m) listeMfa().catch((e) => fehlerBei(m, "listMfaErr", e));     // einmal pro Ansicht, nicht bei jedem Auffrischen
@@ -158,6 +170,7 @@
     dokLeeren();
     pvLeeren();
     wtLeeren();
+    nmLeeren();                                          // auch den Entwurf: nie in eine andere Anlage senden
   }
   async function openPlant(id) { current = id; show("vPlant"); await loadPlant(id, true).catch(onErr); }
 
@@ -217,6 +230,8 @@
     if (first) loadDoku(id).catch((e) => dokFehler(m, id, e));
     if (first) loadPvgis(id).catch((e) => pvFehler(m, id, e));
     if (first) loadWartung(id).catch((e) => wtFehler(m, id, e));
+    if (first) loadNachrichten(id).catch((e) => nmFehler(m, id, e));
+    else if (nmId() === id) nmStand().catch((e) => nmFehler(m, id, e));     // neue Nachrichten im 30-s-Takt
     else if (pvId() === id && pv.zeilen) drawPvgis(pv.zeilen);      // neu zeichnen (z. B. nach Grössenänderung)
     if (admin && first) { loadMembers(id).catch((e) => fehlerBei(m, "memErr", e)); loadFern(id, p).catch(onErr); }
     else if (admin && fernId() === id) { fern.p = p; fernStatus(); }
@@ -448,6 +463,7 @@
     dokListe().catch((e) => dokFehler(m, dokId(), e));        // jetzt auch interne Dokumente
     pvVergleich(null, true).catch((e) => pvFehler(m, pvId(), e));   // jetzt mit Formular
     wtListe().catch((e) => wtFehler(m, wtId(), e));                // jetzt mit Knöpfen
+    nmStand().catch((e) => nmFehler(m, nmId(), e));                // jetzt mit Verlauf
   }
   $("fMfa").addEventListener("submit", async (ev) => {
     ev.preventDefault(); $("mfaErr").hidden = true;
@@ -464,6 +480,7 @@
       if (m !== marke) return;
       $("listMfaCode").value = "";
       await listeMfa();
+      if (m === marke) loadList().catch(onErr);          // jetzt mit neuen Nachrichten
     } catch (e) { if (m === marke) { $("listMfaCode").value = ""; showErr("listMfaErr", e); } onErr(e); }
   });
   $("mfaSetup").addEventListener("click", async () => {
@@ -1283,6 +1300,166 @@
     } catch (e) { wtFehler(m, id, e); }
   });
 
+  /* ------------------------------------------------------------ Nachrichten (Stufe 4, Teil 4) */
+  // Wer liest und schreibt, prüfen die Funktionen selbst (Kunde nur eigene Anlage, Solarmaa nur mit Zwei-Faktor).
+  // Wie bei der Wartung ist nm.id die einzige Quelle für die Anlage: gesetzt nur in loadNachrichten(), nachdem
+  // loadPlant() die Anlage bestätigt hat. Ein Entwurf gehört zur Anlage, in der er geschrieben wurde: Jeder Wechsel
+  // der Ansicht leert das Eingabefeld (anlageLeeren), und gesendet wird nur an nm.id. Texte der Nachrichten kommen
+  // nur als textContent ins Dokument (kein HTML, keine Links). nm.sendet verhindert doppeltes Senden.
+  const NM_MAX = 4000;
+  const nm = { id: null, offen: false, liste: new Map(), mehr: false, sendet: false, neu: new Set() };
+  const nmId = () => (nm.id && nm.id === anlage && anlage === current ? nm.id : null);
+  const nmMsg = (text) => { $("nmMsg").textContent = text; $("nmMsg").hidden = !text; };
+  const nmHinweis = (text) => { $("nmHinweis").textContent = text; $("nmHinweis").hidden = !text; };
+  const nmZeichen = (s) => [...s].length;
+  const nmZeit = (t) => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleString(L, { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
+  const nmDarf = () => !admin || aal() === "aal2";
+  function nmZaehler() {
+    const n = nmZeichen($("nmText").value);
+    $("nmZaehler").textContent = `${nf0.format(n)} / ${nf0.format(NM_MAX)} Zeichen`;
+    $("nmZaehler").classList.toggle("nm-voll", n > NM_MAX - 200);
+  }
+  function nmVerlaufLeeren() {
+    nm.liste = new Map(); nm.mehr = false; nm.neu = new Set();
+    $("nmVerlauf").textContent = ""; $("nmAelter").hidden = true;
+  }
+  function nmLeeren() {
+    nm.id = null; nm.offen = false; nm.sendet = false;
+    nmVerlaufLeeren();
+    $("nmText").value = ""; nmZaehler(); $("nmInfo").textContent = "";
+    ["nmStand", "nmHinweis", "nmMsg", "nmErr"].forEach((id) => { $(id).textContent = ""; $(id).hidden = true; });
+    $("pNachrichten").hidden = true; $("nmBox").hidden = true; $("nmKopf").hidden = true;
+    $("nmOeffnen").textContent = "Nachrichten öffnen"; $("nmSenden").disabled = false;
+  }
+  function nmFehler(m, id, e) {
+    if (!e || e.veraltet) return;
+    onErr(e);
+    if (e.status === 401 || m !== marke || !id || nmId() !== id) return;
+    $("pNachrichten").hidden = false;
+    showErr("nmErr", e);
+  }
+  async function loadNachrichten(id) {
+    nmLeeren();
+    if (anlage !== id || current !== id) return;
+    nm.id = id;
+    await nmStand();
+  }
+  // Kopf der Karte: Zahl der neuen Nachrichten bzw. Hinweis; bei offener Karte den Verlauf neu laden
+  async function nmStand() {
+    const id = nmId(), m = marke;
+    if (!id) return;
+    if (!nmDarf()) {
+      $("pNachrichten").hidden = false; $("nmKopf").hidden = true; $("nmBox").hidden = true; nm.offen = false; $("nmStand").hidden = true;
+      nmHinweis("Nachrichten lesen und beantworten erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»).");
+      return;
+    }
+    let u;
+    try { u = await rpc("nachrichten_ungelesen"); }
+    catch (e) {
+      if (m !== marke || nmId() !== id) return;
+      // Datenbank ohne Nachrichten (noch nicht eingespielt): nur diese Karte fällt weg
+      if (e.status === 404) { nmLeeren(); nm.id = id; return; }
+      throw e;
+    }
+    if (m !== marke || nmId() !== id) return;
+    nmHinweis("");
+    $("nmInfo").textContent = admin ? "Der Kunde erhält keine E-Mail; er sieht die Antwort hier im Portal." : "Nachrichten gehen an Solarmaa. Antwort in der Regel hier im Portal.";
+    $("pNachrichten").hidden = false; $("nmKopf").hidden = false;
+    const n = nmZahl((Array.isArray(u) ? u : []).find((x) => x && x.anlage_id === id)?.anzahl);
+    if (nm.offen) return nmVerlaufLaden(false);
+    $("nmStand").textContent = n ? (n === 1 ? "1 neue Nachricht" : `${nf0.format(n)} neue Nachrichten`) : "Keine neuen Nachrichten";
+    $("nmStand").classList.toggle("neu", n > 0); $("nmStand").hidden = false;
+  }
+  const nmZahl = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  const nmGueltig = (x) => x && typeof x.id === "string" && typeof x.text === "string" && typeof x.erstellt === "string" && !isNaN(new Date(x.erstellt));
+  const nmReihe = (a, b) => new Date(a.erstellt) - new Date(b.erstellt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // vor: null = die neuesten laden (beim Öffnen, nach dem Senden, im 30-s-Takt), sonst ältere vor diesem Zeitpunkt
+  async function nmVerlaufLaden(nachUnten, vor = null) {
+    const id = nmId(), m = marke;
+    if (!id || !nm.offen) return;
+    const d = await rpc("nachrichten_liste", vor ? { p_anlage: id, p_vor: vor, p_anzahl: 50 } : { p_anlage: id, p_anzahl: 50 });
+    if (m !== marke || nmId() !== id || !nm.offen) return;
+    if (!d || !Array.isArray(d.nachrichten)) throw new Error("Unerwartete Antwort der Datenbank");
+    const erstes = nm.liste.size === 0;
+    for (const x of d.nachrichten.filter(nmGueltig)) {
+      nm.liste.set(x.id, x);
+      if (x.neu === true) nm.neu.add(x.id);           // «neu» bleibt sichtbar, solange die Karte offen ist
+    }
+    if (vor || erstes) nm.mehr = d.mehr === true;
+    nmZeichnen(nachUnten);
+    // gelesen bis zur neuesten hier gezeigten Nachricht der Gegenseite (eine später eingetroffene bleibt neu)
+    const ungelesen = d.nachrichten.filter((x) => nmGueltig(x) && x.neu === true).sort(nmReihe);
+    if (!vor && ungelesen.length) {
+      await rpc("nachrichten_gelesen", { p_anlage: id, p_bis: ungelesen[ungelesen.length - 1].erstellt });
+    }
+  }
+  function nmZeichnen(nachUnten) {
+    const box = $("nmVerlauf"), unten = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const vorher = box.scrollHeight - box.scrollTop;
+    const li = [...nm.liste.values()].sort(nmReihe).map((x) => {
+      const n = document.createElement("li");
+      n.className = `nm${x.eigene === true ? " eigene" : ""}${x.von_solarmaa === true ? " solarmaa" : ""}`;
+      const kopf = document.createElement("span");
+      kopf.className = "nm-kopf";
+      const wer = document.createElement("b");
+      wer.textContent = typeof x.absender === "string" && x.absender ? x.absender : "–";
+      const wann = document.createElement("span");
+      wann.className = "muted small"; wann.textContent = nmZeit(x.erstellt);
+      kopf.append(wer, wann);
+      if (nm.neu.has(x.id)) { const p = document.createElement("span"); p.className = "pill warn"; p.textContent = "neu"; kopf.append(p); }
+      const text = document.createElement("p");
+      text.className = "nm-text"; text.textContent = x.text;
+      n.append(kopf, text);
+      return n;
+    });
+    box.replaceChildren(...li);
+    if (!li.length) { const n = document.createElement("li"); n.className = "muted"; n.textContent = "Noch keine Nachrichten"; box.append(n); }
+    $("nmAelter").hidden = !nm.mehr;
+    // beim Öffnen und nach dem Senden ans Ende; sonst bleibt die Stelle, an der man liest
+    box.scrollTop = nachUnten || unten ? box.scrollHeight : box.scrollHeight - vorher;
+  }
+  $("nmOeffnen").addEventListener("click", () => {
+    const id = nmId(), m = marke;
+    if (!id || !nmDarf()) return;
+    $("nmErr").hidden = true; nmMsg("");
+    if (nm.offen) {
+      nm.offen = false; nmVerlaufLeeren();
+      $("nmBox").hidden = true; $("nmOeffnen").textContent = "Nachrichten öffnen";
+      nmStand().catch((e) => nmFehler(m, id, e));
+      return;
+    }
+    nm.offen = true;
+    $("nmBox").hidden = false; $("nmStand").hidden = true; $("nmOeffnen").textContent = "Nachrichten schliessen";
+    nmVerlaufLaden(true).catch((e) => nmFehler(m, id, e));
+  });
+  $("nmAelter").addEventListener("click", () => {
+    const id = nmId(), m = marke;
+    if (!id || !nm.offen) return;
+    const aelteste = [...nm.liste.values()].sort(nmReihe)[0];
+    if (aelteste) nmVerlaufLaden(false, aelteste.erstellt).catch((e) => nmFehler(m, id, e));
+  });
+  $("nmText").addEventListener("input", nmZaehler);
+  // Handy: Senden-Knopf über der eingeblendeten Tastatur halten
+  $("nmText").addEventListener("focus", () => setTimeout(() => { if (!$("nmBox").hidden) $("nmSenden").scrollIntoView({ block: "nearest" }); }, 300));
+  $("fNm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (nm.sendet) return;                                // läuft schon: kein zweites Mal
+    const id = nmId(), m = marke;
+    if (!id || !nm.offen || !nmDarf()) return;            // Anlage nicht bestätigt: nichts senden
+    $("nmErr").hidden = true; nmMsg("");
+    const text = $("nmText").value;
+    if (!text.trim()) { showErr("nmErr", new Error("Bitte eine Nachricht eingeben.")); $("nmText").focus(); return; }
+    if (nmZeichen(text) > NM_MAX) { showErr("nmErr", new Error(`Die Nachricht ist zu lang (höchstens ${nf0.format(NM_MAX)} Zeichen).`)); return; }
+    nm.sendet = true; $("nmSenden").disabled = true;
+    try {
+      await rpc("nachricht_senden", { p_anlage: id, p_text: text });
+      if (m !== marke || nmId() !== id) return;
+      $("nmText").value = ""; nmZaehler(); nmMsg("Gesendet.");
+      await nmVerlaufLaden(true);
+    } catch (e) { nmFehler(m, id, e); }
+    finally { if (m === marke && nm.id === id) { nm.sendet = false; $("nmSenden").disabled = false; } }
+  });
+
   /* ------------------------------------------------------------ Anmeldung */
   async function enter() {
     const a = anm;
@@ -1345,8 +1522,9 @@
     dokLeeren();                                         // bricht Laden und Hochladen ab, gibt Blob-Adressen frei
     pvLeeren();                                          // Vergleich, Diagramm und eingegebene Werte
     wtLeeren();                                          // Arbeiten, Verlauf und Formulare
+    nmLeeren();                                          // Verlauf und Entwurf
     $("pState").textContent = ""; $("pState").className = "pill";
-    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode", "wtName", "wtIntervall", "wtLetztes", "wtDatum", "wtBemerkung"].forEach((id) => { $(id).value = ""; });
+    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode", "wtName", "wtIntervall", "wtLetztes", "wtDatum", "wtBemerkung", "nmText"].forEach((id) => { $(id).value = ""; });
     // alle hidden-, disabled- und Knopfzustände wie beim ersten Laden der Seite
     AUSGANG.forEach(([n, h, d, t]) => { n.hidden = h; n.disabled = d; if (t !== null) n.textContent = t; });
     show("vLogin");

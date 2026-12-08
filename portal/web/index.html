@@ -111,6 +111,24 @@
     </div>
     <h2>Letzte 30 Tage</h2>
     <svg class="chart" id="chDays" role="img" aria-label="Letzte 30 Tage"></svg>
+    <div class="card" id="pNachrichten" hidden>
+      <h2>Nachrichten</h2>
+      <p class="nm-stand" id="nmStand" hidden></p>
+      <p class="muted small" id="nmHinweis" hidden></p>
+      <div class="row" id="nmKopf" hidden><button class="btn ghost" type="button" id="nmOeffnen">Nachrichten öffnen</button></div>
+      <div id="nmBox" hidden>
+        <div class="row"><button class="btn ghost" type="button" id="nmAelter" hidden>Ältere Nachrichten laden</button></div>
+        <ol class="nm-verlauf" id="nmVerlauf" tabindex="0" aria-label="Verlauf der Nachrichten"></ol>
+        <form class="nm-form" id="fNm" novalidate>
+          <label for="nmText">Neue Nachricht</label>
+          <textarea id="nmText" rows="4" maxlength="4000" autocomplete="off"></textarea>
+          <div class="nm-fuss"><span class="muted small" id="nmZaehler">0 / 4000 Zeichen</span><button class="btn primary" type="submit" id="nmSenden">Senden</button></div>
+          <p class="muted small" id="nmInfo"></p>
+        </form>
+      </div>
+      <p class="wt-msg" id="nmMsg" role="status" hidden></p>
+      <p class="err" id="nmErr" role="alert" hidden></p>
+    </div>
     <div class="card" id="pPvgis" hidden>
       <h2>Ertrag gegen Planung</h2>
       <div class="pv-jahr"><label for="pvJahr">Jahr</label><select id="pvJahr"></select></div>

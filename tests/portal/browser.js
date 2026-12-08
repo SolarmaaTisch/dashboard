@@ -1279,6 +1279,146 @@ function piRunde(token, ordner = piDir) {
   p.off("request", wtMit);
   sql(`delete from public.anlagen where id in ('${wId}', '${w2Id}')`);
 
+  // ================================================================ Stufe 4, Teil 4: Nachrichten
+  schritt = "Nachrichten";
+  const N1 = "Nachrichten-Anlage", N2 = "Nachrichten Zweitanlage";
+  sql(`${alsChef} select public.anlage_anlegen('${N1}'); select public.anlage_anlegen('${N2}')`);
+  const n1Id = sql(`select id from public.anlagen where name = '${N1}'`), n2Id = sql(`select id from public.anlagen where name = '${N2}'`);
+  sql(`${alsChef} select public.mitglied_setzen('${n1Id}', 'kunde@example.ch'); select public.mitglied_setzen('${n2Id}', 'kunde@example.ch')`);
+  const nmAnfragen = [];
+  const nmMit = (rq) => { if (/rpc\/nachricht/.test(rq.url())) nmAnfragen.push(`${new URL(rq.url()).pathname.split("/").pop()} ${rq.postData() || ""}`); };
+  p.on("request", nmMit);
+  const nmListePille = async (name) => (await p.locator(`.plant:has-text("${name}") .p-nm .pill`).allTextContents()).map((t) => t.trim()).join(" | ");
+  const nmZeilen = () => p.$$eval("#nmVerlauf li.nm", (lis) => lis.map((li) => `${li.querySelector("b").textContent}|${li.querySelector(".nm-text").textContent}${li.querySelector(".pill") ? "|neu" : ""}`));
+  const nmAnzahl = (anl, text) => sql(`select count(*) from public.nachrichten where anlage_id = '${anl}' and text = '${text.replace(/'/g, "''")}'`);
+  const nmOeffnen = async () => { await p.waitForSelector("#nmKopf:not([hidden])"); await p.tap("#nmOeffnen"); await p.waitForSelector("#nmBox:not([hidden]) #nmVerlauf li"); };
+  const nmFehlerText = async (muster) => { await p.waitForFunction((m) => !document.getElementById("nmErr").hidden && new RegExp(m).test(document.getElementById("nmErr").textContent), muster.source); };
+
+  // Kunde schreibt: Karte, Hinweis, leere Nachricht ohne Anfrage, HTML als Text, Doppelklick sendet einmal
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant");
+  await oeffne(N1); await p.waitForSelector("#pNachrichten:not([hidden]) #nmStand:not([hidden])");
+  ok("Kunde: Karte «Nachrichten» mit «Keine neuen Nachrichten»", (await p.textContent("#nmStand")) === "Keine neuen Nachrichten" && (await p.isHidden("#nmBox")));
+  await nmOeffnen();
+  ok("Kunde: leerer Verlauf, Hinweis ohne Versprechen einer Reaktionszeit, Zähler",
+    (await p.textContent("#nmVerlauf")) === "Noch keine Nachrichten" && (await p.textContent("#nmInfo")) === "Nachrichten gehen an Solarmaa. Antwort in der Regel hier im Portal."
+    && /^0 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")), await p.textContent("#nmZaehler"));
+  await pruefen("Nachrichten offen (Kunde)");
+  nmAnfragen.length = 0;
+  await p.fill("#nmText", "   \n  "); await p.tap("#nmSenden");
+  await nmFehlerText(/^Bitte eine Nachricht eingeben/);
+  ok("nur Leerzeichen: Meldung ohne Anfrage", !nmAnfragen.some((a) => /nachricht_senden/.test(a)));
+  const boese = '<img src=x onerror="window.xss = 1">Hallo\n<a href="javascript:window.xss = 2">Link</a> javascript:alert(1) https://example.ch';
+  await p.fill("#nmText", boese); await p.tap("#nmSenden");
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 1);
+  ok("HTML, <img onerror> und javascript: erscheinen als Text, keine Elemente, keine Links",
+    (await p.locator("#nmVerlauf img, #nmVerlauf a").count()) === 0 && (await p.evaluate(() => window.xss)) === undefined
+    && (await p.textContent("#nmVerlauf .nm-text")) === boese && (await p.$eval("#nmVerlauf .nm-text", (e) => getComputedStyle(e).whiteSpace)) === "pre-wrap");
+  ok("eigene Nachricht als «Sie», Feld geleert, Meldung", (await nmZeilen())[0] === `Sie|${boese}` && (await p.inputValue("#nmText")) === "" && (await p.textContent("#nmMsg")) === "Gesendet.");
+  ok("in der Datenbank genau einmal in der richtigen Anlage", nmAnzahl(n1Id, boese) === "1" && nmAnzahl(n2Id, boese) === "0");
+  // Doppelklick (langsame Antwort): eine Anfrage, eine Nachricht
+  const langsamSenden = async (route) => { await new Promise((res) => setTimeout(res, 1500)); await route.continue().catch(() => {}); };
+  await p.route("**/rest/v1/rpc/nachricht_senden", langsamSenden);
+  nmAnfragen.length = 0;
+  await p.fill("#nmText", "Doppelt getippt");
+  await p.dblclick("#nmSenden");
+  ok("während des Sendens: Knopf gesperrt", await p.isDisabled("#nmSenden"));
+  await p.evaluate(() => { const f = document.getElementById("fNm"); f.requestSubmit(); f.requestSubmit(); });     // auch am gesperrten Knopf vorbei
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 2);
+  ok("Doppelklick sendet einmal", nmAnfragen.filter((a) => /nachricht_senden/.test(a)).length === 1 && nmAnzahl(n1Id, "Doppelt getippt") === "1" && !(await p.isDisabled("#nmSenden")),
+    JSON.stringify(nmAnfragen));
+  await p.unroute("**/rest/v1/rpc/nachricht_senden", langsamSenden);
+  // Zähler: nahe an der Grenze markiert
+  await p.fill("#nmText", "x".repeat(3900));
+  ok("Zähler zeigt 3’900 von 4’000 und warnt", /^3['’]900 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")) && (await p.getAttribute("#nmZaehler", "class")).includes("nm-voll"));
+  await p.fill("#nmText", "");
+  await abmelden();
+
+  // Solarmaa: ohne Zwei-Faktor kein Zeichen «neu» und kein Verlauf; nach Bestätigung in der Liste «neu»
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant"); await p.waitForSelector("#fListMfa:not([hidden])");
+  ok("Solarmaa ohne Zwei-Faktor: kein «neu» in der Liste", (await nmListePille(N1)) === "");
+  await p.fill("#listMfaCode", "424242"); await p.tap("#fListMfa button[type=submit]");
+  await p.waitForFunction((n) => /neue Nachricht/.test(document.querySelector(`.plant[data-id="${n}"] .p-nm`)?.textContent || ""), n1Id);
+  ok("nach Zwei-Faktor in der Liste: «2 neue Nachrichten» bei der Anlage, nicht bei der zweiten", (await nmListePille(N1)) === "2 neue Nachrichten" && (await nmListePille(N2)) === "");
+  await pruefen("Liste mit neuen Nachrichten (Solarmaa)");
+  await oeffne(N1); await p.waitForFunction(() => document.getElementById("nmStand").textContent === "2 neue Nachrichten");
+  await nmOeffnen(); await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 2);
+  ok("Solarmaa sieht die E-Mail des Kunden und «neu»", JSON.stringify(await nmZeilen()) === JSON.stringify([`kunde@example.ch|${boese}|neu`, "kunde@example.ch|Doppelt getippt|neu"]), JSON.stringify(await nmZeilen()));
+  ok("Hinweis für Solarmaa: keine E-Mail an den Kunden", /keine E-Mail/.test(await p.textContent("#nmInfo")));
+  for (let i = 0; i < 30 && sql(`select count(*) from public.nachrichten where anlage_id = '${n1Id}' and gelesen_solarmaa_am is null`) !== "0"; i++) await p.waitForTimeout(100);
+  ok("Öffnen markiert die Nachrichten der Kunden als gelesen", sql(`select count(*) from public.nachrichten where anlage_id = '${n1Id}' and gelesen_solarmaa_am is null`) === "0");
+  await p.fill("#nmText", "Antwort von Solarmaa:\n  Zeile zwei"); await p.tap("#nmSenden");
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 3);
+  ok("Antwort steht als «Sie» am Ende, Zeilenumbruch erhalten", (await nmZeilen())[2] === "Sie|Antwort von Solarmaa:\n  Zeile zwei");
+  await pruefen("Nachrichten offen (Solarmaa)");
+  await zurListe(); await p.waitForTimeout(300);
+  ok("Solarmaa: nach dem Lesen kein «neu» mehr in der Liste", (await nmListePille(N1)) === "");
+  await abmelden();
+
+  // Kunde sieht die Antwort als «neu», Absender nur «Solarmaa»
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant");
+  await p.waitForFunction((n) => /1 neue Nachricht/.test(document.querySelector(`.plant[data-id="${n}"] .p-nm`)?.textContent || ""), n1Id);
+  ok("Kunde: «1 neue Nachricht» in der Liste", (await nmListePille(N1)) === "1 neue Nachricht" && (await nmListePille(N2)) === "");
+  await oeffne(N1); await p.waitForFunction(() => document.getElementById("nmStand").textContent === "1 neue Nachricht");
+  await nmOeffnen(); await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 3);
+  ok("Kunde: Antwort von «Solarmaa» mit «neu», eigene als «Sie»", JSON.stringify((await nmZeilen()).map((z) => z.split("|")[0] + (z.endsWith("|neu") ? "+neu" : ""))) === JSON.stringify(["Sie", "Sie", "Solarmaa+neu"]));
+  ok("Kunde: keine E-Mail von Solarmaa im Dokument", !(await p.content()).includes("chef@solarmaa.ch"));
+  for (let i = 0; i < 30 && sql(`select count(*) from public.nachrichten where anlage_id = '${n1Id}' and gelesen_kunde_am is null and von_solarmaa`) !== "0"; i++) await p.waitForTimeout(100);
+  ok("Kunde: Öffnen markiert die Antwort als gelesen", sql(`select count(*) from public.nachrichten where anlage_id = '${n1Id}' and gelesen_kunde_am is null and von_solarmaa`) === "0");
+  // lange Wörter und schmale Anzeige
+  sql(`insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text) values ('${n1Id}', false, '00000000-0000-0000-0000-000000000002', 'kunde@example.ch', '${"Seriennummer".repeat(30)}')`);
+  await p.fill("#nmText", "Entwurf"); await p.setViewportSize({ width: 320, height: 640 });
+  await zurListe(); await oeffne(N1); await nmOeffnen();
+  ok("Entwurf beim Verlassen der Anlage verworfen", (await p.inputValue("#nmText")) === "");
+  await pruefen("Nachrichten auf 320 px mit langem Wort");
+  await p.setViewportSize(devices["iPhone 13"].viewport);
+  await pruefen("Nachrichten auf 390 px");
+
+  // Senden während des Anlagenwechsels: landet in der Anlage, in der geschrieben wurde, nie in der neuen
+  await p.route("**/rest/v1/rpc/nachricht_senden", langsamSenden);
+  await p.fill("#nmText", "Für die erste Anlage"); await p.tap("#nmSenden");
+  await zurListe(); await oeffne(N2); await nmOeffnen();
+  await p.waitForTimeout(2500);
+  ok("Wechsel während des Sendens: Nachricht nur in der ersten Anlage, zweite leer und ohne Entwurf",
+    nmAnzahl(n1Id, "Für die erste Anlage") === "1" && sql(`select count(*) from public.nachrichten where anlage_id = '${n2Id}'`) === "0"
+    && (await p.inputValue("#nmText")) === "" && (await p.textContent("#nmVerlauf")) === "Noch keine Nachrichten" && (await p.isHidden("#nmMsg")) && !(await p.isDisabled("#nmSenden")));
+  // Abmelden während des Sendens: nichts bleibt im Dokument
+  await p.fill("#nmText", "Beim Abmelden"); await p.tap("#nmSenden");
+  await p.tap("#logout"); await p.waitForSelector("#vLogin:not([hidden])");
+  await p.waitForTimeout(2500);
+  await p.unroute("**/rest/v1/rpc/nachricht_senden", langsamSenden);
+  const nmRest = await p.evaluate(() => ({ verlauf: document.getElementById("nmVerlauf").textContent, text: document.getElementById("nmText").value, karte: document.getElementById("pNachrichten").hidden, msg: document.getElementById("nmMsg").textContent }));
+  ok("Abmelden während des Sendens: nichts davon im Dokument", nmRest.verlauf === "" && nmRest.text === "" && nmRest.karte && nmRest.msg === "", JSON.stringify(nmRest));
+  ok("… höchstens einmal gespeichert, in der richtigen Anlage", Number(nmAnzahl(n2Id, "Beim Abmelden")) <= 1 && nmAnzahl(n1Id, "Beim Abmelden") === "0");
+  await wieFrisch("nach dem Abmelden während des Sendens");
+  antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^401 /.test(a)));
+
+  // Grenze pro Stunde: verständliche Meldung, Entwurf bleibt
+  sql(`insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text) select '${n2Id}', false, '00000000-0000-0000-0000-000000000002', 'kunde@example.ch', 'Grenze ' || i from generate_series(1, 10 - (select count(*)::int from public.nachrichten where anlage_id = '${n2Id}')) i`);
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant"); await oeffne(N2); await nmOeffnen();
+  await p.fill("#nmText", "Eine zu viel"); await p.tap("#nmSenden");
+  await nmFehlerText(/höchstens 10 pro Stunde/);
+  erwartet(/^400 POST \/rest\/v1\/rpc\/nachricht_senden/, "Grenze pro Stunde: abgelehnt");
+  ok("Grenze: Entwurf bleibt stehen, Knopf wieder frei", (await p.inputValue("#nmText")) === "Eine zu viel" && !(await p.isDisabled("#nmSenden")));
+  // fremde Anlage direkt: abgelehnt
+  const fremdId = sql(`select id from public.anlagen where name = '${A}'`);
+  sql(`${alsChef} select public.mitglied_setzen('${fremdId}', 'kunde@example.ch', true)`);
+  r = await direkt("/rest/v1/rpc/nachricht_senden", { p_anlage: fremdId, p_text: "fremd" });
+  ok("Kunde: Senden in eine fremde Anlage direkt abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/nachricht_senden/, "… als Fehlantwort gesehen");
+  sql(`${alsChef} select public.mitglied_setzen('${fremdId}', 'kunde@example.ch')`);
+  // Rückfall: Datenbank ohne Nachrichten (404)
+  await p.route("**/rest/v1/rpc/nachrichten_ungelesen", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"PGRST202","message":"Could not find the function public.nachrichten_ungelesen"}' }));
+  await zurListe(); await p.waitForTimeout(500);
+  ok("Rückfall: Liste ohne «neu», ohne Fehler", (await p.locator(".p-nm").count()) === 0 && (await p.isHidden("#listErr")) && !/Nachrichten/.test(await p.textContent("#summary")));
+  await oeffne(N1); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Rückfall: ohne Funktion keine Karte, Anlage sonst intakt", (await p.isHidden("#pNachrichten")) && (await p.locator("#pToday .tile").count()) > 0);
+  antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^404 POST \/rest\/v1\/rpc\/nachrichten_ungelesen/.test(a)));
+  await p.unroute("**/rest/v1/rpc/nachrichten_ungelesen");
+  await pruefen("Rückfall Nachrichten");
+  await abmelden();
+  p.off("request", nmMit);
+  sql(`delete from public.anlagen where id in ('${n1Id}', '${n2Id}')`);
+
   // ---------------------------------------------------------------- Ältere Token-Erneuerung überschreibt Zwei-Faktor nicht
   const ctx2 = await browser.newContext({ ...devices["iPhone 13"] });
   const q = await ctx2.newPage();

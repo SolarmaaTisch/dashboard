@@ -141,3 +141,19 @@ select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .plant .p-wt { display: flex; gap: 6px; flex-wrap: wrap; }
 .pill.wt-pille { white-space: normal; }
 .wt-msg { color: var(--ok); font-weight: 600; font-size: 0.9rem; scroll-margin: 16px; }
+/* Nachrichten */
+.nm-stand { font-weight: 600; font-size: 0.9rem; color: var(--muted); } .nm-stand.neu { color: var(--warn); }
+.nm-verlauf { list-style: none; margin: 0 0 12px; padding: 4px 0; display: grid; gap: 8px; max-height: min(60vh, 560px); overflow-y: auto; overscroll-behavior: contain; }
+.nm-verlauf:focus { outline: none; } .nm-verlauf:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.nm { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin-right: 12%; min-width: 0; }
+.nm.eigene { margin-right: 0; margin-left: 12%; border-color: var(--violet); }
+.nm-kopf { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.nm-kopf b { overflow-wrap: anywhere; }
+.nm-text { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nm-form { scroll-margin-bottom: 16px; }
+.nm-form textarea { display: block; width: 100%; min-height: 96px; max-height: 40vh; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-size: 16px; line-height: 1.4; resize: vertical; }
+.nm-fuss { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nm-voll { color: var(--warn); }
+.plant .p-nm { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill.nm-pille { white-space: normal; color: var(--warn); }
