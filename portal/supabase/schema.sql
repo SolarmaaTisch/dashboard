@@ -42,6 +42,13 @@
 --   * Vom Momentwert («live») wird nur gespeichert, was das Portal anzeigt (Liste in live_bereinigen()).
 --     Schickt eine neue Pi-Version neue Felder, müssen sie dort nachgetragen werden, sonst kommen sie nicht an.
 
+-- Ertrag gegen Planung (PVGIS, Stufe 4, Teil 2, Entscheid E10)
+--   * Pro Anlage 12 erwartete Monatswerte in kWh aus der eigenen PVGIS-Planung von Solarmaa (kein Abruf).
+--     Ein Satz Werte gilt für alle Jahre. Eintragen und löschen nur Solarmaa-Konten mit Zwei-Faktor
+--     (pvgis_setzen(), pvgis_loeschen()); lesen wie die Anlage selbst (Kunde nur eigene Anlage).
+--   * pvgis_vergleich() liefert pro Monat Erwartung, gemessene Produktion (Summe tageswerte.pv_wh) und
+--     wie viele Tage Daten haben, nur bis gestern («heute» in Europe/Zurich). Bewertet wird in der Seite.
+
 -- Update-Pakete für die Pis (Entscheid E9)
 --   * Öffentlicher Storage-Bucket «pi-pakete»: <kanal>/freigabe.txt und <kanal>/solarmaa-dash-<version>.tar.gz.
 --     Die Pakete enthalten keine Geheimnisse; geschützt sind sie durch die Signatur, die jeder Pi prüft.
@@ -145,8 +152,19 @@ create table if not exists public.dokumente (
 );
 create index if not exists dokumente_anlage on public.dokumente (anlage_id, erstellt desc);
 
+-- PVGIS: erwartete Monatswerte (kWh), Januar bis Dezember. Grenze 10 GWh pro Monat nur gegen Unsinn.
+create table if not exists public.pvgis_erwartung (
+  anlage_id uuid primary key references public.anlagen (id) on delete cascade,
+  kwh numeric[] not null
+    check (array_ndims(kwh) = 1 and array_lower(kwh, 1) = 1 and cardinality(kwh) = 12
+           and array_position(kwh, null) is null and 0 <= all (kwh) and 10000000 >= all (kwh)),
+  geaendert timestamptz not null default now(),
+  geaendert_von text not null default ''       -- für niemanden per REST lesbar
+);
+
 alter table public.befehle enable row level security;
 alter table public.dokumente enable row level security;
+alter table public.pvgis_erwartung enable row level security;
 alter table public.anlagen_konfig enable row level security;
 alter table public.admins enable row level security;
 alter table public.anlagen enable row level security;
@@ -209,6 +227,10 @@ create policy dokumente_lesen on public.dokumente for select to authenticated
          or (sichtbar_kunde and status = 'fertig'
              and exists (select 1 from public.mitglieder m where m.anlage_id = dokumente.anlage_id and m.user_id = auth.uid())));
 
+drop policy if exists pvgis_lesen on public.pvgis_erwartung;
+create policy pvgis_lesen on public.pvgis_erwartung for select to authenticated
+  using (public.darf_anlage(anlage_id));
+
 -- Rechte: nur lesen, und der Token-Hash ist für niemanden lesbar.
 revoke all on public.admins, public.anlagen, public.mitglieder, public.messwerte, public.tageswerte from anon, authenticated;
 revoke all on public.befehle, public.anlagen_konfig from anon, authenticated;
@@ -221,6 +243,9 @@ grant select (id, name, ort, kwp, erstellt, letzter_kontakt, version, live, heut
 revoke all on public.dokumente from anon, authenticated;
 grant select (id, anlage_id, pfad, titel, kategorie, dateiname, typ, groesse, sichtbar_kunde, status, erstellt, geaendert)
   on public.dokumente to authenticated;
+-- PVGIS: alles ausser geaendert_von; geschrieben wird nur über pvgis_setzen() und pvgis_loeschen()
+revoke all on public.pvgis_erwartung from anon, authenticated;
+grant select (anlage_id, kwh, geaendert) on public.pvgis_erwartung to authenticated;
 
 -- ---------------------------------------------------------------- Pi meldet Daten
 -- Zahl aus einem JSON-Objekt: nur eine JSON-Zahl zwischen lo und hi, sonst null. Wirft nie
@@ -660,6 +685,93 @@ begin
 end;
 $$;
 
+-- ---------------------------------------------------------------- Ertrag gegen Planung (PVGIS)
+-- Erwartete Monatswerte setzen (ersetzt einen bestehenden Satz). Nur Solarmaa mit Zwei-Faktor.
+create or replace function public.pvgis_setzen(p_anlage uuid, p_kwh numeric[])
+returns void language plpgsql security definer set search_path = public as $$
+declare mail text; v numeric[];
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  if not exists (select 1 from public.anlagen where id = p_anlage) then
+    raise exception 'Anlage nicht gefunden' using errcode = '02000';
+  end if;
+  if p_kwh is null or array_ndims(p_kwh) is distinct from 1 or cardinality(p_kwh) <> 12 then
+    raise exception 'Genau 12 Monatswerte noetig' using errcode = '22023';
+  end if;
+  -- NaN ist bei numeric grösser als jede Zahl und fällt damit an der oberen Grenze heraus
+  if array_position(p_kwh, null) is not null or not (0 <= all (p_kwh) and 10000000 >= all (p_kwh)) then
+    raise exception 'Jeder Monatswert muss zwischen 0 und 10000000 kWh liegen' using errcode = '22023';
+  end if;
+  v := array(select x from unnest(p_kwh) with ordinality u(x, i) order by i);    -- Index ab 1
+  select email into mail from auth.users where id = auth.uid();
+  insert into public.pvgis_erwartung (anlage_id, kwh, geaendert, geaendert_von)
+  values (p_anlage, v, now(), coalesce(mail, ''))
+  on conflict (anlage_id) do update set kwh = excluded.kwh, geaendert = excluded.geaendert, geaendert_von = excluded.geaendert_von;
+end;
+$$;
+
+create or replace function public.pvgis_loeschen(p_anlage uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  delete from public.pvgis_erwartung where anlage_id = p_anlage;
+end;
+$$;
+
+-- Rechnung für pvgis_vergleich() mit festem «heute» (für die Tests). Prüft keine Rechte: für niemanden
+-- freigegeben, nur über pvgis_vergleich() erreichbar. Pro Monat:
+--   erwartet_kwh         Wert aus pvgis_erwartung (null ohne Eintrag)
+--   ist_kwh              Summe tageswerte.pv_wh / 1000 vom Monatsanfang bis gestern (null ohne einen Tag mit Daten)
+--   tage_mit_daten       Tage mit einer Zeile in tageswerte in diesem Zeitraum
+--   tage_im_monat        Tage vom Monatsanfang bis gestern (ganzer Monat, wenn vorbei; 0 für künftige Monate)
+--   tage_gesamt          Tage des ganzen Monats
+--   tage_seit_anbindung  wie tage_im_monat, aber erst ab dem ersten Tag mit Daten der Anlage (0 vor der Anbindung)
+create or replace function public.pvgis_rechnen(p_anlage uuid, p_jahr int, p_heute date)
+returns jsonb language plpgsql stable set search_path = public as $$
+declare
+  v_erste date; v_kwh numeric[]; v_geaendert timestamptz; v_monate jsonb := '[]'::jsonb;
+  m int; v_beginn date; v_ende date; v_bis date; v_ist numeric; v_n int;
+begin
+  -- Tage ab heute zählen nicht (auch nicht ein falsches Datum einer Pi-Uhr in der Zukunft)
+  select min(tag) into v_erste from public.tageswerte where anlage_id = p_anlage and tag < p_heute;
+  select kwh, geaendert into v_kwh, v_geaendert from public.pvgis_erwartung where anlage_id = p_anlage;
+  for m in 1..12 loop
+    v_beginn := make_date(p_jahr, m, 1);
+    v_ende := (v_beginn + interval '1 month')::date - 1;
+    v_bis := least(v_ende, p_heute - 1);
+    select sum(pv_wh::numeric) / 1000, count(*) into v_ist, v_n
+      from public.tageswerte where anlage_id = p_anlage and tag between v_beginn and v_bis;
+    v_monate := v_monate || jsonb_build_object(
+      'monat', m,
+      'erwartet_kwh', v_kwh[m],
+      'ist_kwh', case when v_n > 0 then round(v_ist, 3) end,
+      'tage_mit_daten', v_n,
+      'tage_im_monat', greatest(0, v_bis - v_beginn + 1),
+      'tage_gesamt', v_ende - v_beginn + 1,
+      'tage_seit_anbindung', case when v_erste is null then 0 else greatest(0, v_bis - greatest(v_beginn, v_erste) + 1) end);
+  end loop;
+  return jsonb_build_object('jahr', p_jahr, 'heute', p_heute, 'erste_daten', v_erste,
+                            'erwartung', v_kwh is not null, 'geaendert', v_geaendert, 'monate', v_monate);
+end;
+$$;
+
+-- Vergleich eines Jahres für die Seite: Kunde nur eigene Anlage, Solarmaa jede, sonst niemand.
+create or replace function public.pvgis_vergleich(p_anlage uuid, p_jahr int)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_heute date := (now() at time zone 'Europe/Zurich')::date;
+begin
+  if auth.uid() is null or p_anlage is null or not public.darf_anlage(p_anlage) then
+    raise exception 'kein Zugriff' using errcode = '42501';
+  end if;
+  if p_jahr is null or p_jahr < 2000 or p_jahr > extract(year from v_heute)::int + 1 then
+    raise exception 'Jahr ungueltig' using errcode = '22023';
+  end if;
+  return public.pvgis_rechnen(p_anlage, p_jahr, v_heute);
+end;
+$$;
+
 -- Alte 5-Minuten-Werte aufräumen (Tageswerte bleiben). Bei Bedarf als Cron-Job einrichten.
 create or replace function public.aufraeumen(p_tage int default 400)
 returns void language sql security definer set search_path = public as $$
@@ -693,6 +805,11 @@ grant execute on function public.darf_dokument(text, text) to anon, authenticate
 grant execute on function public.dokument_anlegen(uuid, text, text, text, text, bigint, boolean),
   public.dokument_fertig(uuid), public.dokument_aendern(uuid, text, text, boolean), public.dokument_loeschen_beginnen(uuid),
   public.dokument_loeschen(uuid) to authenticated;
+-- PVGIS: Die Funktionen prüfen die Rechte selbst; pvgis_rechnen() ist für niemanden freigegeben.
+revoke execute on function public.pvgis_setzen(uuid, numeric[]), public.pvgis_loeschen(uuid),
+  public.pvgis_vergleich(uuid, int), public.pvgis_rechnen(uuid, int, date) from public, anon, authenticated;
+grant execute on function public.pvgis_setzen(uuid, numeric[]), public.pvgis_loeschen(uuid),
+  public.pvgis_vergleich(uuid, int) to authenticated;
 
 -- ---------------------------------------------------------------- Anlagedoku: Storage-Bucket und Regeln
 -- Privater Bucket; Grenze und Typen setzt Supabase Storage beim Hochladen durch. Jedes Einspielen setzt

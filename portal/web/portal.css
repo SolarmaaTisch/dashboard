@@ -107,3 +107,25 @@ select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .dok-bild { display: block; max-width: 100%; height: auto; max-height: 60vh; border-radius: 10px; margin: 10px 0; background: #fff; }
 #dokFelder { display: grid; gap: 8px; }
 #dokBearbeiten { margin-top: 14px; }
+/* Ertrag gegen Planung (PVGIS) */
+.pv-jahr { margin-bottom: 12px; } .pv-jahr select { width: auto; min-width: 130px; }
+.tab-wrap { overflow-x: auto; margin: 12px 0; }
+.pv-tab { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.pv-tab th, .pv-tab td { padding: 6px 2px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.pv-tab th { font-weight: 600; color: var(--muted); font-size: 0.72rem; white-space: normal; vertical-align: bottom; }
+.pv-tab th:first-child, .pv-tab td:first-child { text-align: left; }
+.pv-tab td.kd { text-align: center; color: var(--muted); }
+.pv-tab tr.auff .abw { color: var(--red); font-weight: 700; }
+.pv-tab tr.luecke .abw, .pv-tab tr.luecke .tage { color: var(--warn); }
+.pv-tab tr.summe td { font-weight: 700; border-top: 2px solid var(--line); border-bottom: 0; }
+.pv-tab tr.summe td:first-child { white-space: normal; }
+.pv-tab tr.frueh .abw { color: var(--muted); }
+.pv-tab th .kurz { display: none; }
+@media (max-width: 360px) { .pv-tab th .lang { display: none; } .pv-tab th .kurz { display: inline; } }
+.pv-frage { color: var(--warn); font-weight: 600; font-size: 0.9rem; margin: 12px 0 0; }
+.pv-auff { color: var(--red); font-weight: 600; font-size: 0.9rem; }
+.pv-felder { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.pv-felder > div { min-width: 0; }
+.chart .b-auff { fill: var(--red); } .chart .b-luecke { fill: rgba(255, 107, 0, 0.35); }
+.chart .erw-l { stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; }
+.lg.erw::before { background: var(--ink); height: 3px; vertical-align: middle; } .lg.luecke::before { background: rgba(255, 107, 0, 0.35); } .lg.auff::before { background: var(--red); }

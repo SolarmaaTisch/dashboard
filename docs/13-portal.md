@@ -213,7 +213,7 @@ Am echten Projekt nachgesehen (14.11.2026, nur lesend):
 
 ## Geräte im Portal (Stufe 4, Teil 1)
 
-> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein neuer Pi-Stand nötig: alles kommt aus dem, was Pi 1.5.0 und 1.6.0 schon melden.
+> **Stand (08.12.2026):** ausgeliefert am 08.12.2026 (Datenbank eingespielt, Portal aus `stabil` fd5bc5c veröffentlicht; Test-Pi meldet danach weiter). Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein neuer Pi-Stand nötig: alles kommt aus dem, was Pi 1.5.0 und 1.6.0 schon melden.
 
 Was als `[[geraet]]` der Anlage eingetragen ist, sieht der Eigentümer (und Solarmaa) wie im Pi-Dashboard. Mieterzähler (`[[haus.einheit.zaehler]]`) kommen nicht ins Portal.
 
@@ -244,6 +244,37 @@ Neue Spalten: `messwerte.ev_w` (Auto, Summe der Wallboxen, 5-Minuten-Mittel), `t
 
 - Geprüft, nur lokal: Datenbankregeln und Bereinigung (`tests/portal/test_geraete.sql`) auf neuer und hochgezogenen Datenbanken; echter Pi-Code (Demo) gegen die Attrappe (`pi_ablauf.py`); Seite im Handy-Format mit zwei Wallboxen (eine ohne Daten), HTML im Gerätenamen, ohne und mit Batterie, 320 px Breite, Datenbank ohne `ev_w` (`browser.js`).
 - Nicht geprüft: echte Wallboxen und Stecker (L5), das Einspielen am echten Projekt, die Antwort von PostgREST bei fehlender Spalte (angenommen 400, wie in der PostgREST-Doku).
+
+## Ertrag gegen Planung (PVGIS, Stufe 4, Teil 2)
+
+> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein Pi-Code: Das Ist kommt aus den Tageswerten, die die Pis schon melden.
+
+Solarmaa trägt pro Anlage 12 erwartete Monatswerte (kWh) aus der eigenen PVGIS-Planung ein. Es gibt keinen automatischen Abruf bei PVGIS. Ein Satz Werte gilt für alle Jahre.
+
+- **Karte «Ertrag gegen Planung»** in der Anlage: Jahresauswahl (vom ersten Jahr mit Daten bis heute), Diagramm (Balken = Ist, Strich = Erwartung) und Tabelle mit Monat, Erwartet, Ist, Abweichung in % und «Tage mit Daten» (Tage mit Daten / Tage seit Monatsanfang bzw. seit der Anbindung, bis gestern). Darunter die Jahreszeile «<Jahr> bis gestern» (laufendes Jahr) bzw. «<Jahr>» (vergangene Jahre).
+- **Ist** = Summe der vom Pi gemessenen Tagesproduktion (`tageswerte.pv_wh`), nur bis gestern; «heute» gilt in Europe/Zurich. Fester Hinweis in der Karte: Abregelung bei negativen Preisen und Messausfälle senken den Wert.
+- **Nur Tage mit Daten vergleichen:** Pro Monat wird das Ist mit dem Teil der Erwartung verglichen, der auf die Tage mit Daten fällt: Monatserwartung × Tage mit Daten / Tage des Monats. Fehlende Tage (Messausfall, laufender Monat, Monat der Anbindung) drücken die Abweichung damit nicht nach unten. Ist der Monat nicht vollständig mit Daten belegt, trägt er einen Stern («* Nicht an allen Tagen Daten (Monat noch nicht vorbei oder Messlücken): verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.»).
+- **Lücken:** Hat ein Monat an weniger als 90 % seiner Tage Daten (gezählt bis gestern und ab der Anbindung), steht «Lücken» statt einer Abweichung, und er wird nicht bewertet («An zu vielen Tagen fehlen Messdaten, darum keine Bewertung.»). Als Erwartung steht dann der Wert für alle Tage seit der Anbindung bis gestern, damit sichtbar bleibt, wie viel fehlt. Monate vor der Anbindung zeigen «keine Daten», nie 0 %.
+- **Laufender Monat:** wird erst ab dem 10. bewertet (Datum in Europe/Zurich). Vorher steht die Abweichung grau da, aber nie «auffällig».
+- **Mindestens 9 Tage mit Daten:** Jeder Monat wird erst ab 9 Tagen mit Daten bewertet (gleicher Gedanke wie beim laufenden Monat), vor allem der Monat der Anbindung: Wer am 31.10. angebunden wird, bekommt für Oktober mit einem Tag keine Bewertung. Darunter steht die Abweichung grau, nie «auffällig», und der Monat zählt nicht zur Jahreszeile. Die 90-%-Regel gilt zusätzlich.
+- **Auffällig:** wenn die auf ganze Prozent gerundete Abweichung unter −15 % liegt (also ab «−16 %»; «−15 %» ist nicht auffällig). Gerundet wird kaufmännisch, halbe Prozent weg von null, genau wie angezeigt. Die Zahl ist rot, unter der Tabelle steht ein Hinweis mit Monaten und Jahr; Kunden lesen zusätzlich «Solarmaa prüft das.».
+- **Jahreszeile:** zählt nur die bewerteten Monate zusammen (ohne Monate mit Lücken, ohne Monate vor der Anbindung, ohne grau angezeigte Monate: laufender Monat vor dem 10., Monate mit weniger als 9 Tagen mit Daten): Summe Ist gegen Summe der anteiligen Erwartungen dieser Monate, Tage ebenso summiert. Grund: Die Jahreszeile soll dasselbe aussagen wie die Monate darüber; ein Monat ohne Daten soll sie weder senken noch heben. Beispiel: Alle Monate liefern 99 % der Erwartung, Juli hat keine Daten → Juli «Lücken», Jahr −1 %, nicht auffällig. Gibt es noch keinen bewerteten Monat (z. B. am 5. Januar), steht «keine Bewertung».
+- **Eintragen:** Das Formular zeigt die Werte in der Schreibweise des Portals (Tausender mit Apostroph, Dezimalpunkt, z. B. 1'000.5) und nimmt Dezimalpunkt oder -komma und Tausender mit Apostroph oder Leerzeichen an. «1.234» (Punkt, drei Stellen, ohne Apostroph) lehnt es als mehrdeutig ab, ausser es ist der unverändert angezeigte gespeicherte Wert. Leere Felder: «Bitte alle 12 Monate ausfüllen (0 ist erlaubt).»; negative Werte: «Juli: Der Wert darf nicht negativ sein.». Liegt ein Wert unter 10 % oder über dem 10-Fachen des Durchschnitts der 12 Werte, fragt das Portal nach («Juli: 1.2 kWh – wirklich so speichern?»); erst ein zweites Tippen auf «Ja, so speichern» speichert. Jede Änderung im Formular nimmt die Rückfrage zurück.
+- **Wer sieht was:** Kunden sehen den Vergleich ihrer Anlage, aber kein Formular; ohne eingetragene Werte sehen sie die Karte nicht. Solarmaa sieht die Karte immer; Eintragen, Ändern und «Werte löschen» nur mit Zwei-Faktor (sonst ein Hinweis).
+- **Datenbank:** Tabelle `pvgis_erwartung` (eine Zeile pro Anlage, `kwh` mit genau 12 Werten von 0 bis 10 000 000 kWh, wird mit der Anlage gelöscht; `geaendert_von` für niemanden per REST lesbar). Schreiben nur über `pvgis_setzen()` und `pvgis_loeschen()` (Solarmaa mit Zwei-Faktor, die Funktionen prüfen das selbst). `pvgis_vergleich(anlage, jahr)` liefert pro Monat Erwartung, Ist, Tage mit Daten, Tage bis gestern, Tage des Monats und Tage seit der Anbindung sowie das erste Datum mit Daten; Kunden nur für die eigene Anlage, sonst niemand. Bewertet wird in der Seite.
+- **Rückfall:** Kennt die Datenbank `pvgis_vergleich()` noch nicht (404), blendet die Seite die Karte aus; alles andere läuft.
+
+### Auslieferung (Reihenfolge einhalten)
+
+1. `portal/supabase/schema.sql` im Supabase-Projekt einspielen (SQL Editor). Neu sind nur die Tabelle `pvgis_erwartung` mit ihrer Leseregel und vier Funktionen; Bestand, bisherige Seite und Pis laufen unverändert weiter (geprüft mit `tests/portal/run.sh`, Abschnitt «Eingespielte Datenbank (Stufe 4, Teil 1) hochziehen», auf dem seit 08.12.2026 eingespielten Stand fd5bc5c).
+2. Kontrolle: Bei einer Anlage, die sich meldet, steigt `letzter_kontakt` weiter (Table Editor → `anlagen`). Bleibt er stehen, Seite nicht veröffentlichen und melden.
+3. Portal-Seite von `stabil` veröffentlichen. In umgekehrter Reihenfolge fehlt nur die Karte (Rückfall, siehe oben).
+4. Pro Anlage die 12 Monatswerte aus der PVGIS-Planung eintragen (Solarmaa-Konto mit Zwei-Faktor).
+
+### Geprüft und nicht geprüft (PVGIS)
+
+- Geprüft, nur lokal: Rechte, Prüfung der Werte (11/13 Werte, negativ, über 10 GWh, null, NaN, Text, zweidimensional) und Rechnung (Jahreswechsel, Februar im Schaltjahr, Monat mit Lücken, Jahr vor der Anbindung, laufender Monat, Tag in der Zukunft) in `tests/portal/test_pvgis.sql` auf neuer und allen hochgezogenen Datenbanken; Seite im Handy-Format (auch 320 px) mit Eingabe, Ablehnungen, Rückfrage bei ungewöhnlichen Werten, Anzeige, Rechnung mit nachgebildeten Antworten und festem «heute» (Grenze −15/−16 %, Lücken, anteilige Erwartung, laufender Monat am 5. und am 10., Anbindungsmonat mit 1, 4 und 9 Tagen, Testerbeispiel Juli ohne Daten), Jahreswechsel, Kunde ohne Formular, Rückfall, verspäteten Antworten und Abmelden während des Ladens (`browser.js`).
+- Nicht geprüft: das Einspielen am echten Projekt; wie PostgREST eine JSON-Liste in `numeric[]` umwandelt (nach Doku angenommen: Liste von Zahlen geht, Text scheitert mit 400; die Attrappe bildet das nach); ob die Tagessummen der Pis über Monate vollständig genug für eine Bewertung sind (Messausfälle erscheinen als «Lücken»).
 
 ## Vor dem Start mit echten Kunden
 

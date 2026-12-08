@@ -111,6 +111,48 @@
     </div>
     <h2>Letzte 30 Tage</h2>
     <svg class="chart" id="chDays" role="img" aria-label="Letzte 30 Tage"></svg>
+    <div class="card" id="pPvgis" hidden>
+      <h2>Ertrag gegen Planung</h2>
+      <div class="pv-jahr"><label for="pvJahr">Jahr</label><select id="pvJahr"></select></div>
+      <div id="pvVergleich" hidden>
+        <div class="legend"><span class="lg pv">Ist</span><span class="lg luecke">Ist mit Lücken</span><span class="lg auff">auffällig</span><span class="lg erw">Erwartung</span></div>
+        <svg class="chart" id="chPvgis" role="img" aria-label="Ertrag gegen Planung pro Monat"></svg>
+        <div class="tab-wrap">
+          <table class="pv-tab">
+            <thead><tr><th scope="col">Monat</th><th scope="col">Erwartet kWh</th><th scope="col">Ist kWh</th><th scope="col"><span class="lang">Abweichung</span><span class="kurz">Abw.</span></th><th scope="col">Tage mit Daten</th></tr></thead>
+            <tbody id="pvZeilen"></tbody>
+          </table>
+        </div>
+        <p class="pv-auff" id="pvAuffaellig" role="status" hidden></p>
+        <p class="muted small">Ist = vom Pi gemessene Produktion. Abregelung bei negativen Preisen und Messausfälle senken den Wert.</p>
+        <p class="muted small">Erwartung aus der PVGIS-Planung von Solarmaa. «Auffällig»: mehr als 15 % unter der Erwartung.</p>
+        <p class="muted small">* Nicht an allen Tagen Daten (Monat noch nicht vorbei oder Messlücken): verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.</p>
+        <p class="muted small">«Lücken»: An zu vielen Tagen fehlen Messdaten, darum keine Bewertung. Ein Monat wird erst ab 9 Tagen mit Daten bewertet, der laufende Monat erst ab dem 10.; vorher steht die Abweichung grau.</p>
+        <p class="muted small">Jahreszeile: nur die bewerteten Monate zusammengezählt (ohne Monate mit Lücken und ohne grau angezeigte Monate).</p>
+      </div>
+      <p class="muted small" id="pvHinweis" hidden></p>
+      <form id="fPvgis" hidden novalidate>
+        <h3>Erwartete Monatswerte in kWh (PVGIS-Planung)</h3>
+        <div class="pv-felder">
+        <div><label for="pvM1">Januar</label><input id="pvM1" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM2">Februar</label><input id="pvM2" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM3">März</label><input id="pvM3" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM4">April</label><input id="pvM4" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM5">Mai</label><input id="pvM5" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM6">Juni</label><input id="pvM6" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM7">Juli</label><input id="pvM7" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM8">August</label><input id="pvM8" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM9">September</label><input id="pvM9" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM10">Oktober</label><input id="pvM10" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM11">November</label><input id="pvM11" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        <div><label for="pvM12">Dezember</label><input id="pvM12" inputmode="decimal" autocomplete="off" maxlength="20"></div>
+        </div>
+        <p class="pv-frage" id="pvFrage" role="alert" hidden></p>
+        <div class="row mt"><button class="btn primary" type="submit" id="pvSpeichern">Speichern</button><button class="btn ghost" type="button" id="pvLoeschen" hidden>Werte löschen</button></div>
+      </form>
+      <p class="muted small" id="pvMsg" role="status" hidden></p>
+      <p class="err" id="pvErr" role="alert" hidden></p>
+    </div>
     <div class="card" id="pDoku" hidden>
       <h2>Dokumente</h2>
       <p class="muted small" id="dokHinweis" hidden></p>

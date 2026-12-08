@@ -46,8 +46,11 @@ RPC = {"ist_admin": [], "hat_2fa": [],
                             ("p_typ", "text"), ("p_groesse", "bigint"), ("p_sichtbar", "boolean")],
        "dokument_fertig": [("p_id", "uuid")],
        "dokument_aendern": [("p_id", "uuid"), ("p_titel", "text"), ("p_kategorie", "text"), ("p_sichtbar", "boolean")],
-       "dokument_loeschen_beginnen": [("p_id", "uuid")], "dokument_loeschen": [("p_id", "uuid")]}
-VOID = {"anlage_loeschen", "pi_ergebnis", "pi_konfig", "dokument_aendern", "dokument_loeschen_beginnen", "dokument_loeschen"}
+       "dokument_loeschen_beginnen": [("p_id", "uuid")], "dokument_loeschen": [("p_id", "uuid")],
+       "pvgis_setzen": [("p_anlage", "uuid"), ("p_kwh", "numeric[]")], "pvgis_loeschen": [("p_anlage", "uuid")],
+       "pvgis_vergleich": [("p_anlage", "uuid"), ("p_jahr", "int")]}
+VOID = {"anlage_loeschen", "pi_ergebnis", "pi_konfig", "dokument_aendern", "dokument_loeschen_beginnen", "dokument_loeschen",
+        "pvgis_setzen", "pvgis_loeschen"}
 STORAGE = "/storage/v1/object/"
 DATEIEN = Path(tempfile.mkdtemp(prefix="smstorage."))      # im TMPDIR von run.sh, wird dort weggeräumt
 ID = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -85,6 +88,17 @@ class DbFehler(Exception):
 
 def q(v) -> str:
     return "'" + str(v).replace("'", "''") + "'"
+
+
+def arg(v, typ: str) -> str:
+    """Wert aus dem JSON-Text eines Funktionsaufrufs als SQL-Ausdruck. Listen (z. B. numeric[]) Element für
+    Element umgewandelt wie bei PostgREST: Text, der keine Zahl ist, scheitert mit 22P02; keine Liste mit 22023."""
+    if typ == "jsonb":
+        return f"{q(json.dumps(v))}::jsonb"
+    if typ.endswith("[]"):
+        return (f"array(select e from jsonb_array_elements_text({q(json.dumps(v))}::jsonb) with ordinality x(e, i) "
+                f"order by i)::{typ}")
+    return f"{q(v)}::{typ}"
 
 
 def b64(d: dict) -> str:
@@ -237,8 +251,7 @@ class H(BaseHTTPRequestHandler):
             fn = u.path[13:]
             if fn not in RPC:
                 return self.out(404, {"code": "PGRST202", "message": f"Funktion {fn} nicht gefunden"})
-            args = ", ".join(f"{k} => {q(json.dumps(body[k]) if t == 'jsonb' else body[k])}::{t}"
-                             for k, t in RPC[fn] if k in body and body[k] is not None)
+            args = ", ".join(f"{k} => {arg(body[k], t)}" for k, t in RPC[fn] if k in body and body[k] is not None)
             try:
                 if fn in VOID:
                     sql(c, f"select public.{fn}({args})")
