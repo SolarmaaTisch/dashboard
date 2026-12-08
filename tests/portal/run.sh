@@ -178,6 +178,20 @@ schritt "Anlagedoku" sqldatei upgrade4 "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade4 "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei upgrade4 "$HIER/test_geraete.sql"
 
+# ---------------------------------------------------------------- 2d. Upgrade vom eingespielten Stand (Stufe 4, Teil 1)
+echo "==> Eingespielte Datenbank (Stufe 4, Teil 1) hochziehen"
+createdb upgrade5
+schritt "Stand Stufe 4, Teil 1 mit Bestand" bash -c "$(declare -f sqldatei); sqldatei upgrade5 '$HIER/stub.sql' && sqldatei upgrade5 '$HIER/schema_stufe4t1.sql' && sqldatei upgrade5 '$HIER/upgrade_vor.sql'"
+schritt "schema.sql darüber einspielen" sqldatei upgrade5 "$SCHEMA"
+schritt "schema.sql ein zweites Mal" sqldatei upgrade5 "$SCHEMA"
+schritt "Testhilfen" sqldatei upgrade5 "$HIER/hilfen.sql"
+schritt "Bestand erhalten" sqldatei upgrade5 "$HIER/upgrade_nach.sql"
+schritt "Anlagedoku: Bucket und Regeln vorhanden" sqldatei upgrade5 "$HIER/dokumente_nach.sql"
+schritt "Stufe 3: Fernwartung" sqldatei upgrade5 "$HIER/test_stufe3.sql"
+schritt "Anlagedoku" sqldatei upgrade5 "$HIER/test_dokumente.sql"
+schritt "Update-Pakete" sqldatei upgrade5 "$HIER/test_pakete.sql"
+schritt "Stufe 4: Geräte im Portal" sqldatei upgrade5 "$HIER/test_geraete.sql"
+
 # ---------------------------------------------------------------- 3. Pi gegen neue und alte Datenbank
 if [[ -f "$HIER/pi_ablauf.py" ]]; then
   echo "==> Pi gegen die Attrappe"
