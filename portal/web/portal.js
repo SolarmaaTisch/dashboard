@@ -95,18 +95,38 @@
     return '<span class="pill ok">online</span>';
   }
 
+  // Fällige Wartungen pro Anlage (nur Solarmaa). Fehlt die Funktion (404, alte Datenbank), fehlen nur die Pillen.
+  // Jeder andere Fehler wird als { fehler: true } gemeldet: Die Liste lädt trotzdem, zeigt aber, dass der
+  // Wartungsstand fehlt (sonst sähe es aus, als wäre nichts fällig).
+  const wtFaellig = () => rpc("wartung_faellig", { p_tage_voraus: 30 }).catch((e) => {
+    if (e.status === 401 || e.veraltet) throw e;
+    return e.status === 404 ? null : { fehler: true };
+  });
+  const wtZahl = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  // f: { ueb, bald, ohne } – fällig (überfällig oder bald) als orange bzw. rote Pille, ohne Datum als eigene graue Pille
+  const wtPillen = (f) => {
+    const n = f.ueb + f.bald;
+    return (n ? `<span class="pill wt-pille ${f.ueb ? "bad" : "warn"}">${n === 1 ? "1 Wartung" : `${nf0.format(n)} Wartungen`} ${f.ueb === n ? "überfällig" : `fällig${f.ueb ? `, davon ${nf0.format(f.ueb)} überfällig` : ""}`}</span>` : "")
+      + (f.ohne ? `<span class="pill wt-pille off">${nf0.format(f.ohne)} ohne Datum</span>` : "");
+  };
   async function loadList() {
-    const m = marke, neu = await get(`anlagen?select=${COLS}&order=name`);
+    const m = marke, [neu, wf] = await Promise.all([get(`anlagen?select=${COLS}&order=name`), admin ? wtFaellig() : null]);
     if (m !== marke) return;
     plants = neu;
     $("listErr").hidden = true;
     const on = plants.filter(online), bad = on.filter((p) => p.stoerung || p.status === "fehler");
     const pv = on.reduce((a, p) => a + (p.live?.pv_w || 0), 0);
-    $("summary").innerHTML = plants.length > 1 ? `<span class="pill">${plants.length} Anlagen</span><span class="pill ok">${on.length} online</span>${plants.length - on.length ? `<span class="pill off">${plants.length - on.length} offline</span>` : ""}${bad.length ? `<span class="pill bad">${bad.length} mit Störung</span>` : ""}<span class="pill">Produktion jetzt ${fmtW(pv)}</span>` : "";
+    const fae = new Map((Array.isArray(wf) ? wf : []).filter((x) => x && plants.some((p) => p.id === x.anlage_id))
+      .map((x) => [x.anlage_id, { ueb: wtZahl(x.ueberfaellig), bald: wtZahl(x.bald), ohne: wtZahl(x.ohne_datum) }]));
+    const summe = (k) => [...fae.values()].reduce((a, x) => a + x[k], 0);
+    const wtSumme = wf && wf.fehler ? '<span class="pill wt-pille warn">Wartungsstand konnte nicht geladen werden</span>' : wtPillen({ ueb: summe("ueb"), bald: summe("bald"), ohne: summe("ohne") });
+    $("summary").innerHTML = (plants.length > 1 ? `<span class="pill">${plants.length} Anlagen</span><span class="pill ok">${on.length} online</span>${plants.length - on.length ? `<span class="pill off">${plants.length - on.length} offline</span>` : ""}${bad.length ? `<span class="pill bad">${bad.length} mit Störung</span>` : ""}<span class="pill">Produktion jetzt ${fmtW(pv)}</span>` : "")
+      + wtSumme;
     $("empty").hidden = plants.length > 0 || admin;
     $("plants").innerHTML = plants.map((p) => `<button class="plant" data-id="${esc(p.id)}">
         <span class="p-top"><span><span class="p-name">${esc(p.name)}</span><br><span class="muted small">${esc(p.ort)}${p.kwp ? ` · ${nf1.format(p.kwp)} kWp` : ""}</span></span>${statePill(p)}</span>
-        <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>
+        <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>${fae.get(p.id) && wtPillen(fae.get(p.id)) ? `
+        <span class="p-wt">${wtPillen(fae.get(p.id))}</span>` : ""}
       </button>`).join("");
     $("plants").querySelectorAll(".plant").forEach((b) => b.addEventListener("click", () => openPlant(b.dataset.id)));
     if (admin && listMfaMarke !== m) listeMfa().catch((e) => fehlerBei(m, "listMfaErr", e));     // einmal pro Ansicht, nicht bei jedem Auffrischen
@@ -137,6 +157,7 @@
     $("mEmail").value = "";
     dokLeeren();
     pvLeeren();
+    wtLeeren();
   }
   async function openPlant(id) { current = id; show("vPlant"); await loadPlant(id, true).catch(onErr); }
 
@@ -195,6 +216,7 @@
     $("pFern").hidden = !admin;
     if (first) loadDoku(id).catch((e) => dokFehler(m, id, e));
     if (first) loadPvgis(id).catch((e) => pvFehler(m, id, e));
+    if (first) loadWartung(id).catch((e) => wtFehler(m, id, e));
     else if (pvId() === id && pv.zeilen) drawPvgis(pv.zeilen);      // neu zeichnen (z. B. nach Grössenänderung)
     if (admin && first) { loadMembers(id).catch((e) => fehlerBei(m, "memErr", e)); loadFern(id, p).catch(onErr); }
     else if (admin && fernId() === id) { fern.p = p; fernStatus(); }
@@ -425,6 +447,7 @@
     fernStatus(); loadBefehle().catch(onErr);
     dokListe().catch((e) => dokFehler(m, dokId(), e));        // jetzt auch interne Dokumente
     pvVergleich(null, true).catch((e) => pvFehler(m, pvId(), e));   // jetzt mit Formular
+    wtListe().catch((e) => wtFehler(m, wtId(), e));                // jetzt mit Knöpfen
   }
   $("fMfa").addEventListener("submit", async (ev) => {
     ev.preventDefault(); $("mfaErr").hidden = true;
@@ -1062,6 +1085,204 @@
     } catch (e) { pvFehler(m, id, e); }
   });
 
+  /* ------------------------------------------------------------ Wartung (Stufe 4, Teil 3) */
+  // Fällig am und Status rechnet die Datenbank (wartung_liste(), «heute» in Europe/Zurich); hier wird nur angezeigt.
+  // Wer was sieht und darf, prüfen die Funktionen selbst. Wie bei der Anlagedoku ist wt.id die einzige Quelle für die
+  // Anlage (gesetzt nur in loadWartung(), nachdem loadPlant() die Anlage bestätigt hat); wt.nr zählt jede Abfrage der
+  // Liste, wt.vnr jede des Verlaufs, damit nur die letzte etwas einträgt. wt.sel ist die Arbeit, für die «Erledigt»,
+  // «Bearbeiten» oder der Verlauf offen ist (wt.modus), immer aus der Liste dieser Anlage.
+  const WT_STATUS = { ok: ["ok", "ok"], bald: ["warn", "bald fällig"], ueberfaellig: ["bad", "überfällig"], ohne_datum: ["off", "ohne Datum"] };
+  const WT_ZEICHEN = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/;    // wie in der Datenbank
+  const wt = { id: null, nr: 0, vnr: 0, liste: [], heute: null, sel: null, modus: null };
+  const wtId = () => (wt.id && wt.id === anlage && anlage === current ? wt.id : null);
+  const wtMsg = (text) => { $("wtMsg").textContent = text; $("wtMsg").hidden = !text; };
+  // Erfolgsmeldung (oben in der Karte) nach dem Neuladen der Liste in den Sichtbereich holen (Handy: das Formular
+  // war weiter unten, nach dem Schliessen stünde man sonst irgendwo in der Liste)
+  function wtMeldungZeigen(m, id) {
+    if (m !== marke || wtId() !== id || $("wtMsg").hidden) return;
+    const ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    $("wtMsg").scrollIntoView({ block: "nearest", behavior: ruhig ? "auto" : "smooth" });
+  }
+  const wtHinweis = (text) => { $("wtHinweis").textContent = text; $("wtHinweis").hidden = !text; };
+  const istTag = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const tagText = (d) => (istTag(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : "");
+  const monate = (n) => (n === 1 ? "jeden Monat" : `alle ${nf0.format(n)} Monate`);
+  function wtFormenZu() {
+    wt.sel = null; wt.modus = null; wt.vnr++;
+    $("fWtErledigt").reset(); $("fWt").reset();
+    ["wtErledigtTitel", "wtVerlaufTitel", "wtVerlaufListe"].forEach((id) => { $(id).textContent = ""; });
+    ["fWtErledigt", "wtVerlauf", "fWt", "wtLoeschen"].forEach((id) => { $(id).hidden = true; });
+    $("wtFormTitel").textContent = "Neue Arbeit"; $("wtVorschlaege").hidden = false;
+    $("wtSpeichern").disabled = false; $("wtErledigtOk").disabled = false;
+    sureReset("wtErledigtOk"); sureReset("wtLoeschen");
+  }
+  function wtLeeren() {
+    wt.id = null; wt.nr++; wt.liste = []; wt.heute = null;
+    wtFormenZu();
+    $("wtListe").textContent = "";
+    ["wtHinweis", "wtMsg", "wtErr"].forEach((id) => { $(id).textContent = ""; $(id).hidden = true; });
+    $("pWartung").hidden = true; $("wtNeu").hidden = true;
+  }
+  function wtFehler(m, id, e) {
+    if (!e || e.veraltet) return;
+    onErr(e);
+    if (e.status === 401 || m !== marke || !id || wtId() !== id) return;
+    $("pWartung").hidden = false;
+    showErr("wtErr", e);
+  }
+  async function loadWartung(id) {
+    wtLeeren();
+    if (anlage !== id || current !== id) return;
+    wt.id = id;
+    await wtListe();
+  }
+  async function wtListe() {
+    const id = wtId(), m = marke, nr = ++wt.nr;
+    if (!id) return;
+    let d;
+    try { d = await rpc("wartung_liste", { p_anlage: id }); }
+    catch (e) {
+      if (m !== marke || wtId() !== id || nr !== wt.nr) return;
+      // Datenbank ohne Wartung (noch nicht eingespielt): nur diese Karte fällt weg
+      if (e.status === 404) { wtLeeren(); wt.id = id; return; }
+      throw e;
+    }
+    if (m !== marke || wtId() !== id || nr !== wt.nr) return;
+    if (!d || !Array.isArray(d.arbeiten)) throw new Error("Unerwartete Antwort der Datenbank");
+    wt.liste = d.arbeiten.filter((a) => a && typeof a.id === "string");
+    wt.heute = istTag(d.heute) ? d.heute : null;
+    const kann = admin && aal() === "aal2";
+    // Kunden ohne sichtbare Arbeiten: keine Karte (ausser eine Fehlermeldung steht darin)
+    $("pWartung").hidden = !admin && !wt.liste.length && $("wtErr").hidden;
+    $("wtNeu").hidden = !kann;
+    const verborgen = admin && !kann && d.intern_verborgen === true;
+    const offen = wt.liste.some((a) => a.status === "ueberfaellig" || a.status === "bald");
+    wtHinweis(admin ? (kann ? "" : "Erfassen, «Erledigt», Bearbeiten und Verlauf erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»)."
+      + (verborgen ? " Weitere interne Arbeiten nach der Zwei-Faktor-Bestätigung sichtbar." : ""))
+      : offen ? "Solarmaa plant diese Arbeiten und meldet sich für einen Termin." : "");
+    // Name kommt aus der Datenbank: nur über esc() ins Dokument; Status nur als feste Texte
+    $("wtListe").innerHTML = wt.liste.map((a) => {
+      const [cls, text] = WT_STATUS[a.status] || ["off", "unbekannt"], n = Number(a.intervall_monate) || 0;
+      const info = istTag(a.letztes_datum) ? `zuletzt ${tagText(a.letztes_datum)} · ${monate(n)} · fällig am ${tagText(a.faellig_am)}` : `noch nie erledigt oder Datum unbekannt · ${monate(n)}`;
+      const knopf = (aktion, beschriftung) => `<button class="btn ghost" type="button" data-aktion="${aktion}" data-id="${esc(a.id)}" data-anlage="${esc(id)}">${beschriftung}</button>`;
+      return `<li><span class="wt"><b>${esc(a.name)}</b><span class="pill ${cls}">${text}</span>${admin && a.sichtbar_kunde === false ? '<span class="pill off">nur Solarmaa</span>' : ""}<br><span class="muted small">${esc(info)}</span></span>`
+        + (kann ? `<span class="row wt-knoepfe">${knopf("erledigt", "Erledigt")}${knopf("bearbeiten", "Bearbeiten")}${knopf("verlauf", "Verlauf")}</span>` : "") + "</li>";
+    }).join("") || (admin && !verborgen ? '<li class="muted">Noch keine Wartungsarbeiten erfasst</li>' : "");
+    $("wtListe").querySelectorAll("button[data-aktion]").forEach((b) => b.addEventListener("click", () => {
+      if (b.dataset.anlage !== id || wtId() !== id) return;      // Knopf gehört nicht (mehr) zur angezeigten Anlage
+      const a = wt.liste.find((x) => x.id === b.dataset.id);
+      if (!a) return;
+      if (b.dataset.aktion === "verlauf") wtVerlaufZeigen(a).catch((e) => wtFehler(m, id, e));
+      else wtOeffnen(a, b.dataset.aktion);
+    }));
+    // offenes Formular: Arbeit verschwunden oder keine Rechte mehr -> schliessen, sonst Angaben auffrischen
+    if (wt.sel) {
+      const neu = wt.liste.find((x) => x.id === wt.sel.id);
+      if (!neu || !kann) wtFormenZu(); else wt.sel = neu;
+    } else if (wt.modus === "neu" && !kann) wtFormenZu();
+  }
+  function wtZeigen(ziel, fokus) {
+    $(ziel).hidden = false;
+    const ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    $(ziel).scrollIntoView({ block: "start", behavior: ruhig ? "auto" : "smooth" });
+    $(fokus || ziel).focus({ preventScroll: true });
+  }
+  // a: Arbeit aus wt.liste; modus: "erledigt" | "bearbeiten" | "verlauf" | "neu" (dann a = null)
+  function wtOeffnen(a, modus) {
+    if (!wtId() || !admin) return;
+    wtFormenZu(); $("wtErr").hidden = true; wtMsg("");
+    wt.sel = a; wt.modus = modus;
+    if (modus === "verlauf") return;                     // Anzeige macht wtVerlaufZeigen()
+    if (modus === "erledigt") {
+      $("wtErledigtTitel").textContent = `«${a.name}» erledigt`;
+      $("wtDatum").value = wt.heute || ""; $("wtDatum").max = wt.heute || "";
+      return wtZeigen("fWtErledigt", "wtDatum");
+    }
+    $("wtLetztes").max = wt.heute || "";
+    if (modus === "bearbeiten") {
+      $("wtFormTitel").textContent = "Arbeit bearbeiten"; $("wtVorschlaege").hidden = true; $("wtLoeschen").hidden = false;
+      $("wtName").value = a.name; $("wtIntervall").value = String(a.intervall_monate ?? "");
+      $("wtLetztes").value = istTag(a.letztes_datum) ? a.letztes_datum : ""; $("wtSichtbar").value = a.sichtbar_kunde === false ? "false" : "true";
+    }
+    wtZeigen("fWt", "wtName");
+  }
+  async function wtVerlaufZeigen(a) {
+    const id = wtId(), m = marke;
+    if (!id || !admin) return;
+    if (wt.modus === "verlauf" && wt.sel?.id === a.id) { wtFormenZu(); return; }      // zweites Tippen klappt zu
+    wtOeffnen(a, "verlauf");
+    const nr = wt.vnr;
+    $("wtVerlaufTitel").textContent = `Verlauf «${a.name}»`;
+    $("wtVerlaufListe").innerHTML = '<li class="muted">Wird geladen …</li>';
+    wtZeigen("wtVerlauf");
+    const rows = await rpc("wartung_verlauf", { p_arbeit: a.id });
+    if (m !== marke || wtId() !== id || nr !== wt.vnr || wt.sel?.id !== a.id) return;
+    // Bemerkungen sind Freitext von Solarmaa: nur über esc() ins Dokument
+    $("wtVerlaufListe").innerHTML = (Array.isArray(rows) ? rows : []).map((v) => `<li><span class="wt"><b>${esc(tagText(v.datum))}</b>${v.bemerkung ? `<br><span class="small">${esc(v.bemerkung)}</span>` : ""}</span></li>`).join("")
+      || '<li class="muted">Noch nie als erledigt eingetragen</li>';
+  }
+  $("wtNeu").addEventListener("click", () => {
+    if (!wtId() || !admin) return;
+    wtOeffnen(null, "neu");
+  });
+  $("wtVorschlaege").querySelectorAll("button[data-name]").forEach((b) => b.addEventListener("click", () => { $("wtName").value = b.dataset.name; $("wtIntervall").focus(); }));
+  $("wtFormZu").addEventListener("click", () => { wtFormenZu(); $("wtErr").hidden = true; });
+  $("wtErledigtZu").addEventListener("click", () => { wtFormenZu(); $("wtErr").hidden = true; });
+  $("wtVerlaufZu").addEventListener("click", () => wtFormenZu());
+  $("fWtErledigt").addEventListener("input", () => sureReset("wtErledigtOk"));      // Rückfrage gilt nur für das gezeigte Datum
+  $("fWt").addEventListener("submit", async (ev) => {
+    ev.preventDefault(); $("wtErr").hidden = true; wtMsg("");
+    const id = wtId(), m = marke, modus = wt.modus, sel = modus === "bearbeiten" ? wt.sel : null;
+    if (!id || !admin || (modus !== "neu" && !sel)) return;          // Anlage noch nicht geladen: nichts senden
+    const fehler = (text, feld) => { showErr("wtErr", new Error(text)); $(feld).focus(); };
+    const name = $("wtName").value.trim(), iv = $("wtIntervall").value.trim(), letztes = $("wtLetztes").value;
+    if (!name || [...name].length > 80 || WT_ZEICHEN.test(name)) return fehler("Bitte einen Namen mit 1 bis 80 Zeichen eingeben (ohne Steuerzeichen wie Zeilenumbrüche).", "wtName");
+    if (!/^\d{1,3}$/.test(iv) || Number(iv) < 1 || Number(iv) > 120) return fehler("Intervall: bitte eine ganze Zahl von 1 bis 120 Monaten eingeben.", "wtIntervall");
+    if (letztes && (!istTag(letztes) || letztes < "2000-01-01" || (wt.heute && letztes > wt.heute))) return fehler("Das Datum darf nicht in der Zukunft und nicht vor 2000 liegen.", "wtLetztes");
+    $("wtSpeichern").disabled = true;
+    try {
+      await rpc("wartung_setzen", { p_id: sel ? sel.id : null, p_anlage: id, p_name: name, p_intervall: Number(iv), p_letztes: letztes || null, p_sichtbar: $("wtSichtbar").value === "true" });
+      if (m !== marke || wtId() !== id) return;
+      wtFormenZu(); wtMsg(sel ? `«${name}» gespeichert.` : `«${name}» erfasst.`);
+      await wtListe();
+      wtMeldungZeigen(m, id);
+    } catch (e) { wtFehler(m, id, e); }
+    finally { if (m === marke) $("wtSpeichern").disabled = false; }
+  });
+  $("fWtErledigt").addEventListener("submit", async (ev) => {
+    ev.preventDefault(); $("wtErr").hidden = true; wtMsg("");
+    const id = wtId(), m = marke, a = wt.sel;
+    if (!id || !admin || wt.modus !== "erledigt" || !a) return;
+    const datum = $("wtDatum").value, bem = $("wtBemerkung").value.trim();
+    const fehler = (text, feld) => { sureReset("wtErledigtOk"); showErr("wtErr", new Error(text)); $(feld).focus(); };
+    if (!istTag(datum)) return fehler("Bitte das Datum wählen, an dem die Arbeit erledigt wurde.", "wtDatum");
+    if (datum < "2000-01-01" || (wt.heute && datum > wt.heute)) return fehler("Das Datum darf nicht in der Zukunft und nicht vor 2000 liegen.", "wtDatum");
+    if ([...bem].length > 500 || WT_ZEICHEN.test(bem)) return fehler("Die Bemerkung darf höchstens 500 Zeichen lang sein.", "wtBemerkung");
+    if (!sure("wtErledigtOk", `Wirklich eintragen: erledigt am ${tagText(datum)}?`)) return;
+    $("wtErledigtOk").disabled = true;
+    try {
+      await rpc("wartung_erledigt", { p_id: a.id, p_datum: datum, p_bemerkung: bem });
+      if (m !== marke || wtId() !== id) return;
+      wtFormenZu(); wtMsg(`«${a.name}» als erledigt eingetragen (${tagText(datum)}).`);
+      await wtListe();
+      wtMeldungZeigen(m, id);
+    } catch (e) { wtFehler(m, id, e); }
+    finally { if (m === marke) $("wtErledigtOk").disabled = false; }
+  });
+  $("wtLoeschen").addEventListener("click", async () => {
+    const id = wtId(), m = marke, a = wt.sel;
+    if (!id || !admin || wt.modus !== "bearbeiten" || !a) return;
+    if (!sure("wtLoeschen", "Wirklich löschen (samt Verlauf)?")) return;
+    $("wtErr").hidden = true; wtMsg("");
+    try {
+      await rpc("wartung_loeschen", { p_id: a.id });
+      if (m !== marke || wtId() !== id) return;
+      wtFormenZu(); wtMsg(`«${a.name}» gelöscht.`);
+      await wtListe();
+      wtMeldungZeigen(m, id);
+    } catch (e) { wtFehler(m, id, e); }
+  });
+
   /* ------------------------------------------------------------ Anmeldung */
   async function enter() {
     const a = anm;
@@ -1099,7 +1320,8 @@
   });
   // Zweistufige Rückfragen («Wirklich?»): gelten nur für die Ansicht, in der sie gestellt wurden, und
   // nur einige Sekunden. Sonst löste ein einzelner Klick bei einer anderen Anlage die Aktion aus.
-  const SURE = { tokenNew: "Neuen Pi-Token erzeugen", fernUpdate: "Update auslösen", fernKonfigSenden: "Konfiguration senden", dokLoeschen: "Löschen", pvLoeschen: "Werte löschen" };
+  const SURE = { tokenNew: "Neuen Pi-Token erzeugen", fernUpdate: "Update auslösen", fernKonfigSenden: "Konfiguration senden", dokLoeschen: "Löschen", pvLoeschen: "Werte löschen",
+    wtErledigtOk: "Erledigt eintragen", wtLoeschen: "Löschen" };
   const SURE_MS = 8000, sureT = {};
   function sureReset(nur) {
     for (const id of nur ? [nur] : Object.keys(SURE)) { clearTimeout(sureT[id]); $(id).dataset.sure = ""; $(id).textContent = SURE[id]; }
@@ -1122,8 +1344,9 @@
     fernLeeren(); $("pFern").hidden = true;
     dokLeeren();                                         // bricht Laden und Hochladen ab, gibt Blob-Adressen frei
     pvLeeren();                                          // Vergleich, Diagramm und eingegebene Werte
+    wtLeeren();                                          // Arbeiten, Verlauf und Formulare
     $("pState").textContent = ""; $("pState").className = "pill";
-    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode"].forEach((id) => { $(id).value = ""; });
+    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode", "wtName", "wtIntervall", "wtLetztes", "wtDatum", "wtBemerkung"].forEach((id) => { $(id).value = ""; });
     // alle hidden-, disabled- und Knopfzustände wie beim ersten Laden der Seite
     AUSGANG.forEach(([n, h, d, t]) => { n.hidden = h; n.disabled = d; if (t !== null) n.textContent = t; });
     show("vLogin");

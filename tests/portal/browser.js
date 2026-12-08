@@ -1049,6 +1049,236 @@ function piRunde(token, ordner = piDir) {
   p.off("request", pvMit);
   sql(`delete from public.anlagen where id = '${pId}'`);
 
+  // ================================================================ Stufe 4, Teil 3: Wartung
+  schritt = "Wartung";
+  const W = "Wartungs-Anlage", W2 = "Wartung Zweitanlage";
+  const alsChef = `select set_config('request.jwt.claims', '{"sub":"${CHEF}","aal":"aal2"}', false);`;
+  sql(`${alsChef} select public.anlage_anlegen('${W}'); select public.anlage_anlegen('${W2}')`);
+  const wId = sql(`select id from public.anlagen where name = '${W}'`), w2Id = sql(`select id from public.anlagen where name = '${W2}'`);
+  sql(`${alsChef} select public.mitglied_setzen('${wId}', 'kunde@example.ch'); select public.mitglied_setzen('${w2Id}', 'kunde@example.ch')`);
+  sql(`insert into public.wartung_arbeiten (anlage_id, name, intervall_monate, letztes_datum) values ('${w2Id}', 'Wechselrichter prüfen', 12, '2024-01-15')`);
+  sql(`insert into public.wartung_arbeiten (anlage_id, name, intervall_monate, sichtbar_kunde) values ('${w2Id}', 'Blitzschutz', 60, false)`);
+  const heuteW = sql("select to_char((now() at time zone 'Europe/Zurich')::date, 'YYYY-MM-DD')");
+  const morgenW = sql("select to_char((now() at time zone 'Europe/Zurich')::date + 1, 'YYYY-MM-DD')");
+  const tagW = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+  // Erwartung aus der Datenbank (Hilfsfunktionen der Wartung, als Eigentümer): «fällig am|Status»
+  const erwW = (letztes, monate) => sql(`select to_char(public.wartung_faellig_am('${letztes}', ${monate}), 'DD.MM.YYYY') || '|' || public.wartung_status(public.wartung_faellig_am('${letztes}', ${monate}), (now() at time zone 'Europe/Zurich')::date, 30)`).split("|");
+  const PILLE_W = { ok: "ok", bald: "bald fällig", ueberfaellig: "überfällig", ohne_datum: "ohne Datum" };
+  const wtAnfragen = [];
+  const wtMit = (rq) => { if (/rpc\/wartung_/.test(rq.url())) wtAnfragen.push(`${new URL(rq.url()).pathname.split("/").pop()} ${rq.postData() || ""}`); };
+  p.on("request", wtMit);
+  const zeileW = (name) => p.locator("#wtListe li", { hasText: name });
+  // Name, Pillen und Angaben einer Zeile, mit Leerzeichen getrennt (ohne Knöpfe)
+  const zeileText = async (name) => zeileW(name).evaluate((li) => [...li.querySelectorAll(".wt > b, .wt > .pill, .wt > .muted")].map((e) => e.textContent.trim()).join(" "));
+  const listePille = async (name) => (await p.locator(`.plant:has-text("${name}") .p-wt .pill`).allTextContents()).map((t) => t.trim()).join(" | ");
+  const wtFehlerText = async (muster) => { await p.waitForFunction((m) => !document.getElementById("wtErr").hidden && new RegExp(m).test(document.getElementById("wtErr").textContent), muster.source); };
+
+  // Liste: Solarmaa sieht fällige Wartungen pro Anlage und oben zusammengezählt (ohne Zwei-Faktor)
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant");
+  await p.waitForFunction((n) => (document.querySelector(`.plant[data-id="${n}"] .p-wt`)?.textContent || "").includes("überfällig"), w2Id);
+  ok("Liste: Zweitanlage mit «1 Wartung überfällig» (rot) und «1 ohne Datum» (grau), Wartungs-Anlage ohne Pille",
+    (await listePille(W2)) === "1 Wartung überfällig | 1 ohne Datum" && (await p.getAttribute(`.plant[data-id="${w2Id}"] .p-wt .pill`, "class")).includes("bad")
+    && (await p.getAttribute(`.plant[data-id="${w2Id}"] .p-wt .pill:nth-child(2)`, "class")).includes("off") && (await listePille(W)) === "", await listePille(W2));
+  ok("Liste: Zusammenfassung oben", (await p.textContent("#summary")).includes("1 Wartung überfällig1 ohne Datum"), await p.textContent("#summary"));
+  await pruefen("Liste mit fälliger Wartung");
+
+  // Anlage ohne Arbeiten, ohne Zwei-Faktor: Karte mit Hinweis, ohne Knöpfe
+  await oeffne(W); await p.waitForSelector("#pWartung:not([hidden])"); await p.waitForSelector("#wtHinweis:not([hidden])");
+  ok("Solarmaa ohne Zwei-Faktor: Karte, «Noch keine Wartungsarbeiten», Hinweis, kein «Neue Arbeit»",
+    /Noch keine Wartungsarbeiten/.test(await p.textContent("#wtListe")) && /Zwei-Faktor/.test(await p.textContent("#wtHinweis")) && (await p.isHidden("#wtNeu")));
+  r = await direkt("/rest/v1/rpc/wartung_setzen", { p_id: null, p_anlage: wId, p_name: "Direkt", p_intervall: 12, p_letztes: null, p_sichtbar: true });
+  ok("ohne Zwei-Faktor: Arbeit anlegen direkt abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/wartung_setzen/, "… als Fehlantwort gesehen");
+  await pruefen("Wartung ohne Zwei-Faktor");
+  await p.fill("#mfaCode", "424242"); await p.tap("#fMfa button[type=submit]"); await p.waitForSelector("#mfaOk:not([hidden])");
+  await p.waitForSelector("#wtNeu:not([hidden])");
+  ok("nach Zwei-Faktor: «Neue Arbeit», kein Hinweis", await p.isHidden("#wtHinweis"));
+
+  // Neue Arbeit: Vorschlag, Eingaben prüfen, anlegen ohne Datum
+  await p.tap("#wtNeu"); await p.waitForSelector("#fWt:not([hidden])");
+  ok("Formular «Neue Arbeit»: Vorschläge, kein «Löschen», sichtbar für Kunde vorgewählt",
+    (await p.isVisible("#wtVorschlaege")) && (await p.isHidden("#wtLoeschen")) && (await p.inputValue("#wtSichtbar")) === "true" && (await p.inputValue("#wtName")) === "");
+  await p.tap('#wtVorschlaege button[data-name="Reinigung"]');
+  ok("Vorschlag füllt den Namen", (await p.inputValue("#wtName")) === "Reinigung");
+  await pruefen("Formular Neue Arbeit");
+  wtAnfragen.length = 0;
+  for (const [iv, letztes, muster] of [["0", "", /^Intervall: bitte eine ganze Zahl von 1 bis 120/], ["121", "", /^Intervall/], ["abc", "", /^Intervall/], ["", "", /^Intervall/],
+    ["12", morgenW, /^Das Datum darf nicht in der Zukunft/]]) {
+    await p.fill("#wtIntervall", iv); await p.fill("#wtLetztes", letztes); await p.tap("#wtSpeichern");
+    await wtFehlerText(muster);
+    ok(`Eingabe Intervall «${iv}», Datum «${letztes}»: Meldung ohne Anfrage`, !wtAnfragen.some((a) => /wartung_setzen/.test(a)), JSON.stringify(wtAnfragen));
+  }
+  await p.fill("#wtName", "  "); await p.fill("#wtIntervall", "12"); await p.fill("#wtLetztes", ""); await p.tap("#wtSpeichern");
+  await wtFehlerText(/^Bitte einen Namen/);
+  ok("leerer Name: Meldung ohne Anfrage", !wtAnfragen.some((a) => /wartung_setzen/.test(a)));
+  await p.fill("#wtName", "Reinigung"); await p.tap("#wtSpeichern");
+  await p.waitForSelector("#fWt", { state: "hidden" }); await p.waitForFunction(() => /Reinigung/.test(document.getElementById("wtListe").textContent));
+  ok("angelegt: «ohne Datum», Meldung, Formular zu", (await zeileText("Reinigung")).startsWith("Reinigung ohne Datum noch nie erledigt oder Datum unbekannt · alle 12 Monate")
+    && (await p.textContent("#wtMsg")) === "«Reinigung» erfasst." && (await p.isHidden("#wtErr")), await zeileText("Reinigung"));
+  ok("in der Datenbank: Reinigung, 12 Monate, ohne Datum, sichtbar", sql(`select name || '/' || intervall_monate || '/' || coalesce(letztes_datum::text, 'null') || '/' || sichtbar_kunde from public.wartung_arbeiten where anlage_id = '${wId}'`) === "Reinigung/12/null/true");
+
+  // zweite Arbeit: Monatsende, nur Solarmaa
+  await p.tap("#wtNeu"); await p.tap('#wtVorschlaege button[data-name="Anlagecheck"]');
+  await p.fill("#wtIntervall", "1"); await p.fill("#wtLetztes", "2025-01-31"); await p.selectOption("#wtSichtbar", "false");
+  await p.tap("#wtSpeichern"); await p.waitForFunction(() => /Anlagecheck/.test(document.getElementById("wtListe").textContent));
+  ok("Monatsende: 31.01. + 1 Monat = fällig am 28.02., überfällig, «nur Solarmaa»",
+    (await zeileText("Anlagecheck")).startsWith("Anlagecheck überfällig nur Solarmaa zuletzt 31.01.2025 · jeden Monat · fällig am 28.02.2025"), await zeileText("Anlagecheck"));
+  ok("Reihenfolge: ohne Datum zuerst", (await p.$$eval("#wtListe li b", (bs) => bs.map((b) => b.textContent))).join(",") === "Reinigung,Anlagecheck");
+  await pruefen("Wartung mit zwei Arbeiten");
+
+  // Erledigt: zweistufig, Datum vorbelegt heute, Bemerkung als Text
+  await zeileW("Reinigung").locator('button[data-aktion="erledigt"]').tap();
+  await p.waitForSelector("#fWtErledigt:not([hidden])");
+  ok("Erledigt: Datum vorbelegt mit heute, Titel mit Name", (await p.inputValue("#wtDatum")) === heuteW && (await p.textContent("#wtErledigtTitel")) === "«Reinigung» erledigt");
+  wtAnfragen.length = 0;
+  await p.tap("#wtErledigtOk"); await p.waitForTimeout(300);
+  ok("Erledigt: einmal tippen fragt nur nach", (await p.textContent("#wtErledigtOk")) === `Wirklich eintragen: erledigt am ${tagW(heuteW)}?` && !wtAnfragen.some((a) => /wartung_erledigt/.test(a)));
+  await p.fill("#wtBemerkung", '<img src=x onerror="window.xss = 1">Module gereinigt');
+  ok("Erledigt: Eingabe nimmt die Rückfrage zurück", (await p.textContent("#wtErledigtOk")) === "Erledigt eintragen");
+  await p.fill("#wtDatum", morgenW); await zweimal("#wtErledigtOk");
+  await wtFehlerText(/^Das Datum darf nicht in der Zukunft/);
+  ok("Erledigt: Datum morgen wird ohne Anfrage abgelehnt", !wtAnfragen.some((a) => /wartung_erledigt/.test(a)) && (await p.textContent("#wtErledigtOk")) === "Erledigt eintragen");
+  await p.fill("#wtDatum", heuteW);
+  await zweimal("#wtErledigtOk");
+  await p.waitForSelector("#fWtErledigt", { state: "hidden" });
+  await p.waitForFunction(() => /zuletzt/.test(document.querySelector("#wtListe li:last-child")?.textContent || "") && !/ohne Datum/.test(document.getElementById("wtListe").textContent));
+  const [faelligR] = erwW(heuteW, 12);
+  ok("Pille wechselt: Reinigung jetzt «ok», fällig in 12 Monaten", (await zeileText("Reinigung")).startsWith(`Reinigung ok zuletzt ${tagW(heuteW)} · alle 12 Monate · fällig am ${faelligR}`), await zeileText("Reinigung"));
+  ok("Meldung nach Erledigt", (await p.textContent("#wtMsg")) === `«Reinigung» als erledigt eingetragen (${tagW(heuteW)}).`);
+  await p.waitForFunction(() => { const r = document.getElementById("wtMsg").getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight; });
+  ok("Meldung nach Erledigt steht im Sichtbereich", true);
+  ok("in der Datenbank: Verlauf mit Bemerkung und Person", sql(`select count(*) || '/' || min(erledigt_von) from public.wartung_verlauf where anlage_id = '${wId}'`) === "1/chef@solarmaa.ch");
+
+  // Älteres Datum nachtragen: steht im Verlauf, Fälligkeit bleibt
+  await zeileW("Reinigung").locator('button[data-aktion="erledigt"]').tap();
+  await p.fill("#wtDatum", "2024-05-02"); await zweimal("#wtErledigtOk");
+  await p.waitForSelector("#fWtErledigt", { state: "hidden" });
+  await p.waitForFunction(() => /02\.05\.2024/.test(document.getElementById("wtMsg").textContent));
+  ok("älteres Datum nachgetragen: letztes Datum bleibt heute", (await zeileText("Reinigung")).includes(`zuletzt ${tagW(heuteW)}`));
+  // Verlauf aufklappen und wieder zu
+  await zeileW("Reinigung").locator('button[data-aktion="verlauf"]').tap();
+  await p.waitForFunction(() => document.querySelectorAll("#wtVerlaufListe li b").length === 2);
+  ok("Verlauf: neueste zuerst, Bemerkung als Text", (await p.$$eval("#wtVerlaufListe li b", (bs) => bs.map((b) => b.textContent))).join(",") === `${tagW(heuteW)},02.05.2024`
+    && (await p.textContent("#wtVerlaufListe")).includes('<img src=x onerror="window.xss = 1">Module gereinigt') && (await p.locator("#wtVerlaufListe img").count()) === 0
+    && (await p.evaluate(() => window.xss)) === undefined && (await p.textContent("#wtVerlaufTitel")) === "Verlauf «Reinigung»");
+  await pruefen("Wartung Verlauf");
+  await zeileW("Reinigung").locator('button[data-aktion="verlauf"]').tap();
+  ok("Verlauf: zweites Tippen klappt zu", await p.isHidden("#wtVerlauf"));
+
+  // Bearbeiten und Löschen (zweistufig)
+  await p.tap("#wtNeu"); await p.fill("#wtName", "Probe löschen"); await p.fill("#wtIntervall", "120"); await p.tap("#wtSpeichern");
+  await p.waitForFunction(() => /Probe löschen/.test(document.getElementById("wtListe").textContent));
+  await zeileW("Anlagecheck").locator('button[data-aktion="bearbeiten"]').tap();
+  await p.waitForSelector("#fWt:not([hidden])");
+  ok("Bearbeiten: Felder gefüllt, «Löschen» da, keine Vorschläge", (await p.inputValue("#wtName")) === "Anlagecheck" && (await p.inputValue("#wtIntervall")) === "1"
+    && (await p.inputValue("#wtLetztes")) === "2025-01-31" && (await p.inputValue("#wtSichtbar")) === "false" && (await p.isVisible("#wtLoeschen")) && (await p.isHidden("#wtVorschlaege"))
+    && (await p.textContent("#wtFormTitel")) === "Arbeit bearbeiten");
+  await p.fill("#wtIntervall", "24"); await p.tap("#wtSpeichern");
+  await p.waitForFunction(() => /alle 24 Monate/.test(document.getElementById("wtListe").textContent));
+  const [faelligA, stA] = erwW("2025-01-31", 24);
+  ok("Bearbeiten: Intervall übernommen, Fälligkeit neu gerechnet", (await zeileText("Anlagecheck")).startsWith(`Anlagecheck ${PILLE_W[stA]} nur Solarmaa zuletzt 31.01.2025 · alle 24 Monate · fällig am ${faelligA}`), await zeileText("Anlagecheck"));
+  await zeileW("Probe löschen").locator('button[data-aktion="bearbeiten"]').tap();
+  await p.tap("#wtLoeschen"); await p.waitForTimeout(300);
+  ok("Löschen: einmal tippen fragt nur nach", (await p.textContent("#wtLoeschen")) === "Wirklich löschen (samt Verlauf)?" && sql(`select count(*) from public.wartung_arbeiten where name = 'Probe löschen'`) === "1");
+  await p.tap("#wtLoeschen");
+  await p.waitForFunction(() => !/Probe löschen/.test(document.getElementById("wtListe").textContent));
+  ok("zweites Tippen löscht", sql(`select count(*) from public.wartung_arbeiten where name = 'Probe löschen'`) === "0" && (await p.textContent("#wtMsg")) === "«Probe löschen» gelöscht.");
+  await p.setViewportSize({ width: 320, height: 640 });
+  await zeileW("Reinigung").locator('button[data-aktion="erledigt"]').tap();
+  await pruefen("Wartung auf 320 px mit offenem Formular");
+  await p.setViewportSize(devices["iPhone 13"].viewport);
+  await p.tap("#wtErledigtZu");
+
+  // Liste zählt neu: Anlagecheck ist bei 24 Monaten je nach Datum ok/bald/überfällig, Zweitanlage überfällig
+  await zurListe();
+  const nW = stA === "ok" ? 0 : 1;
+  await p.waitForFunction(() => document.querySelectorAll(".plant").length > 0);
+  ok("Liste zählt nach Erledigt und Bearbeiten neu", (await listePille(W)) === (nW ? (stA === "ueberfaellig" ? "1 Wartung überfällig" : "1 Wartung fällig") : "") && (await listePille(W2)) === "1 Wartung überfällig | 1 ohne Datum",
+    JSON.stringify([await listePille(W), stA]));
+  await abmelden();
+
+  // Kunde: nur lesen, nur sichtbare Arbeiten, pro Anlage nur deren Arbeiten; keine Pillen in der Liste
+  wtAnfragen.length = 0;
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant");
+  await p.waitForTimeout(500);
+  ok("Kunde: keine Wartungspillen in der Liste, keine Abfrage wartung_faellig", (await p.locator(".p-wt").count()) === 0 && !/Wartung/.test(await p.textContent("#summary"))
+    && !wtAnfragen.some((a) => /wartung_faellig/.test(a)));
+  await oeffne(W); await p.waitForSelector("#pWartung:not([hidden]) #wtListe li");
+  ok("Kunde: nur «Reinigung» (nicht «nur Solarmaa»), ohne Knöpfe, ohne «Neue Arbeit», ohne Hinweis",
+    (await p.$$eval("#wtListe li b", (bs) => bs.map((b) => b.textContent))).join(",") === "Reinigung" && (await p.locator("#wtListe button").count()) === 0
+    && (await p.isHidden("#wtNeu")) && (await p.isHidden("#wtHinweis")) && (await zeileText("Reinigung")).startsWith(`Reinigung ok zuletzt ${tagW(heuteW)}`));
+  ok("Kunde: keine Bemerkung im Dokument", !(await p.content()).includes("Module gereinigt"));
+  const idR = sql(`select id from public.wartung_arbeiten where anlage_id = '${wId}' and name = 'Reinigung'`);
+  r = await direkt("/rest/v1/rpc/wartung_verlauf", { p_arbeit: idR });
+  ok("Kunde: Verlauf direkt abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/wartung_verlauf/, "… als Fehlantwort gesehen");
+  r = await direkt("/rest/v1/rpc/wartung_erledigt", { p_id: idR });
+  ok("Kunde: Erledigt direkt abgelehnt", r.status === 403, JSON.stringify(r));
+  erwartet(/^403 POST \/rest\/v1\/rpc\/wartung_erledigt/, "… als Fehlantwort gesehen");
+  await pruefen("Kunde mit Wartung");
+  await zurListe(); await oeffne(W2); await p.waitForFunction(() => /Wechselrichter prüfen/.test(document.getElementById("wtListe").textContent));
+  ok("Kunde, zweite Anlage: nur deren Arbeit", (await p.$$eval("#wtListe li b", (bs) => bs.map((b) => b.textContent))).join(",") === "Wechselrichter prüfen"
+    && (await zeileText("Wechselrichter prüfen")).startsWith("Wechselrichter prüfen überfällig zuletzt 15.01.2024 · alle 12 Monate · fällig am 15.01.2025")
+    && (await p.textContent("#wtHinweis")) === "Solarmaa plant diese Arbeiten und meldet sich für einen Termin." && (await p.isVisible("#wtHinweis")));
+  await zurListe(); await oeffne(A); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Kunde: Anlage ohne Arbeiten zeigt keine Karte", await p.isHidden("#pWartung"));
+  // Rückfall: Datenbank ohne Wartung (404)
+  await p.route("**/rest/v1/rpc/wartung_liste", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"PGRST202","message":"Could not find the function public.wartung_liste"}' }));
+  await zurListe(); await oeffne(W); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Rückfall (Kunde): ohne Funktion keine Karte, Anlage sonst intakt", (await p.isHidden("#pWartung")) && (await p.locator("#pToday .tile").count()) > 0);
+  erwartet(/^404 POST \/rest\/v1\/rpc\/wartung_liste/, "… die Abfrage lieferte wirklich 404");
+  await abmelden();
+  await p.route("**/rest/v1/rpc/wartung_faellig", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"PGRST202","message":"Could not find the function public.wartung_faellig"}' }));
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant"); await p.waitForTimeout(500);
+  ok("Rückfall (Solarmaa): Liste ohne Wartungspillen, ohne Fehler", (await p.locator(".p-wt").count()) === 0 && (await p.isHidden("#listErr")) && (await p.locator(".plant").count()) > 1);
+  erwartet(/^404 POST \/rest\/v1\/rpc\/wartung_faellig/, "… Fälligkeiten lieferten 404");
+  await oeffne(W); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(800);
+  ok("Rückfall (Solarmaa): ohne Funktion keine Karte, kein Fehler", (await p.isHidden("#pWartung")) && (await p.isHidden("#wtErr")));
+  erwartet(/^404 POST \/rest\/v1\/rpc\/wartung_liste/, "… auch hier 404");
+  await p.unroute("**/rest/v1/rpc/wartung_liste"); await p.unroute("**/rest/v1/rpc/wartung_faellig");
+  antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^404 POST \/rest\/v1\/rpc\/wartung_faellig/.test(a)));     // Liste frischt im Takt auf
+  // anderer Fehler der Fälligkeiten: Hinweis statt «nichts fällig»
+  await p.route("**/rest/v1/rpc/wartung_faellig", (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"message":"Zeitüberschreitung"}' }));
+  await zurListe(); await p.waitForFunction(() => /Wartungsstand konnte nicht geladen werden/.test(document.getElementById("summary").textContent));
+  ok("Fälligkeiten scheitern (500): Hinweis in der Liste, keine Pillen, Liste geladen", (await p.locator(".p-wt").count()) === 0 && (await p.locator(".plant").count()) > 1 && (await p.isHidden("#listErr")));
+  erwartet(/^500 POST \/rest\/v1\/rpc\/wartung_faellig/, "… die Abfrage lieferte wirklich 500");
+  await pruefen("Liste mit Hinweis zum Wartungsstand");
+  await p.unroute("**/rest/v1/rpc/wartung_faellig");
+  await oeffne(W);
+
+  // Wechsel während die Liste von W lädt: erscheint nicht bei A
+  const langsamW = async (route) => { if ((route.request().postData() || "").includes(wId)) await new Promise((res) => setTimeout(res, 2500)); await route.continue().catch(() => {}); };
+  await zurListe();
+  await p.route("**/rest/v1/rpc/wartung_liste", langsamW);
+  await oeffne(W); await zurListe(); await oeffne(A);
+  await p.waitForSelector("#pWartung:not([hidden])");
+  await p.waitForTimeout(3000);
+  ok("verspätete Liste von W erscheint nicht bei A", (await p.textContent("#pName")) === A && /Noch keine Wartungsarbeiten/.test(await p.textContent("#wtListe"))
+    && !/Reinigung|Anlagecheck/.test(await p.textContent("#wtListe")));
+  // Abmelden, während die Liste lädt
+  await zurListe(); await oeffne(W);
+  await p.tap("#logout"); await p.waitForSelector("#vLogin:not([hidden])");
+  await p.waitForTimeout(3000);
+  await p.unroute("**/rest/v1/rpc/wartung_liste", langsamW);
+  const wtRest = await p.evaluate(() => ({ liste: document.getElementById("wtListe").textContent, karte: document.getElementById("pWartung").hidden, plants: document.getElementById("plants").textContent }));
+  ok("Abmelden während die Wartung lädt: nichts davon im Dokument", wtRest.liste === "" && wtRest.karte && wtRest.plants === "", JSON.stringify(wtRest));
+  await wieFrisch("nach dem Abmelden aus der Wartung");
+  antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^401 /.test(a)));
+  // Abmelden mit offenem Formular: Eingaben weg
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant"); await oeffne(W);
+  await p.waitForSelector("#wtHinweis:not([hidden])");
+  ok("Solarmaa ohne Zwei-Faktor: interne Arbeit verborgen, Hinweis darauf", (await p.$$eval("#wtListe li b", (bs) => bs.map((b) => b.textContent))).join(",") === "Reinigung"
+    && (await p.textContent("#wtHinweis")).endsWith(" Weitere interne Arbeiten nach der Zwei-Faktor-Bestätigung sichtbar.") && !(await p.textContent("#wtListe")).includes("Anlagecheck"));
+  await p.waitForSelector("#fMfa:not([hidden])"); await p.fill("#mfaCode", "424242"); await p.tap("#fMfa button[type=submit]");
+  await p.waitForSelector("#wtNeu:not([hidden])"); await p.waitForFunction(() => /Anlagecheck/.test(document.getElementById("wtListe").textContent));
+  ok("nach Zwei-Faktor: interne Arbeit sichtbar, kein Hinweis", (await p.isHidden("#wtHinweis")));
+  await zeileW("Reinigung").locator('button[data-aktion="erledigt"]').tap(); await p.fill("#wtBemerkung", "geheime Notiz");
+  await abmelden();
+  ok("Abmelden mit offenem Formular: Eingaben und Formular weg", (await p.inputValue("#wtBemerkung")) === "" && (await p.inputValue("#wtDatum")) === "" && (await p.isHidden("#fWtErledigt")));
+  await wieFrisch("nach dem Abmelden mit offenem Wartungsformular");
+  p.off("request", wtMit);
+  sql(`delete from public.anlagen where id in ('${wId}', '${w2Id}')`);
+
   // ---------------------------------------------------------------- Ältere Token-Erneuerung überschreibt Zwei-Faktor nicht
   const ctx2 = await browser.newContext({ ...devices["iPhone 13"] });
   const q = await ctx2.newPage();
