@@ -2,12 +2,12 @@
 :root {
   --violet: #b279d7; --orange: #ff6b00; --orange-soft: #ff8f3d; --anthrazit: #212325;
   --bg: #ffffff; --surface: #f5f3f8; --ink: #212325; --muted: rgba(33, 35, 37, 0.62); --line: rgba(33, 35, 37, 0.12);
-  --c-pv: #ff6b00; --c-home: #9a5cc4; --c-grid: #5566b8; --c-bat: #5a9a2e; --ok: #3f8f2a; --warn: #c2410c; --red: #c62828;
+  --c-pv: #ff6b00; --c-home: #9a5cc4; --c-grid: #5566b8; --c-bat: #5a9a2e; --c-ev: #212325; --ok: #3f8f2a; --warn: #c2410c; --red: #c62828;
   --font: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #161719; --surface: #212325; --ink: #f3f1f6; --muted: rgba(243, 241, 246, 0.64); --line: rgba(255, 255, 255, 0.12);
-    --c-home: #c99ae6; --c-grid: #9aa8e8; --c-bat: #a9d97c; --ok: #8fd16a; --warn: #ff8f3d; color-scheme: dark; }
+    --c-home: #c99ae6; --c-grid: #9aa8e8; --c-bat: #a9d97c; --c-ev: #e6e3ea; --ok: #8fd16a; --warn: #ff8f3d; color-scheme: dark; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -65,6 +65,16 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--violet); ou
 .legend { display: flex; gap: 16px; font-size: 0.8rem; color: var(--muted); }
 .lg::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
 .lg.pv::before { background: var(--c-pv); } .lg.home::before { background: var(--c-home); }
+/* Geräte (Stufe 4): Wallboxen, weitere Verbraucher, Auto und Batterie im Verlauf */
+.tile.ev { border-left-color: var(--c-ev); }
+.tile span.t-name { overflow-wrap: anywhere; }
+.verbr li span { min-width: 0; overflow-wrap: anywhere; }
+.legend { flex-wrap: wrap; }
+.lg.ev::before { background: var(--c-ev); } .lg.bat::before { background: var(--c-bat); } .lg.soc::before { background: var(--c-grid); }
+.chart.klein { height: 180px; }
+.chart .ev-l { fill: none; stroke: var(--c-ev); stroke-width: 1.6; stroke-dasharray: 5 3; }
+.chart .bat-l { fill: none; stroke: var(--c-bat); stroke-width: 2; } .chart .soc-l { fill: none; stroke: var(--c-grid); stroke-width: 2; }
+.chart .null { stroke: var(--muted); }
 .list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
 .list li { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 6px; overflow-wrap: anywhere; }
 pre { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; font-size: 0.8rem; }

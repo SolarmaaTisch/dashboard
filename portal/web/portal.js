@@ -109,14 +109,31 @@
         <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>
       </button>`).join("");
     $("plants").querySelectorAll(".plant").forEach((b) => b.addEventListener("click", () => openPlant(b.dataset.id)));
+    if (admin && listMfaMarke !== m) listeMfa().catch((e) => fehlerBei(m, "listMfaErr", e));     // einmal pro Ansicht, nicht bei jedem Auffrischen
     if (!admin && plants.length === 1 && !current) openPlant(plants[0].id);
+  }
+
+  // Zwei-Faktor schon in der Anlagenliste bestätigen (Solarmaa). Einrichten bleibt in der Karte «Fernwartung».
+  let listMfaMarke = -1, listFaktor = null;
+  async function listeMfa() {
+    const m = marke;
+    listMfaMarke = m; listFaktor = null;
+    $("listMfa").hidden = !admin;
+    if (!admin) return;
+    const ok2 = aal() === "aal2";
+    $("listMfaOk").hidden = !ok2; $("fListMfa").hidden = true; $("listMfaNeu").hidden = true;
+    if (ok2) return;
+    const u = await raw("/auth/v1/user", {}, await token());
+    if (m !== marke) return;
+    listFaktor = ((u && u.factors) || []).find((f) => (f.factor_type || "totp") === "totp" && f.status === "verified") || null;
+    $("fListMfa").hidden = !listFaktor; $("listMfaNeu").hidden = !!listFaktor;
   }
 
   function anlageLeeren() {
     anlage = null;
-    ["pName", "pMeta", "pNow", "pToday", "chDay", "chDays", "members", "memErr", "pAlarm", "pCurtail"].forEach((id) => { $(id).textContent = ""; });
+    ["pName", "pMeta", "pNow", "pVerbr", "pToday", "chDay", "chBat", "chDays", "members", "memErr", "pAlarm", "pCurtail"].forEach((id) => { $(id).textContent = ""; });
     $("pState").textContent = ""; $("pState").className = "pill";
-    ["pAlarm", "pCurtail", "pAdmin", "pFern", "memErr"].forEach((id) => { $(id).hidden = true; });
+    ["pAlarm", "pCurtail", "pAdmin", "pFern", "memErr", "pVerbrBox", "lgEv", "batBox"].forEach((id) => { $(id).hidden = true; });
     $("mEmail").value = "";
     dokLeeren();
   }
@@ -140,23 +157,38 @@
     $("pCurtail").textContent = `Einspeisung abgeregelt: ${p.abregelung?.grund || "negativer Strompreis"}${p.abregelung?.modus === "simulation" ? " (Simulation)" : ""}`;
     const tile = (cls, label, val, sub) => `<div class="tile ${cls}"><span>${label}</span><b>${val}</b>${sub ? ` <small>${sub}</small>` : ""}</div>`;
     const netz = l.grid_w == null ? "Netz" : l.grid_w < -15 ? "Einspeisung" : l.grid_w > 15 ? "Netzbezug" : "Netz";
-    const ev = (l.verbraucher || []).filter((v) => v.art === "wallbox");
+    // Verbraucher kommen vom Pi (Namen aus seiner Konfiguration): nur über esc() ins Dokument
+    const verbr = Array.isArray(l.verbraucher) ? l.verbraucher.filter((v) => v && typeof v === "object") : [];
+    const ev = verbr.filter((v) => v.art === "wallbox"), rest = verbr.filter((v) => v.art !== "wallbox");
+    const vName = (v) => esc(v.name || "Gerät");
+    const evStatus = (v) => esc(v.laedt ? "lädt" : v.status || "");
     $("pNow").innerHTML = tile("pv", "Produktion", fmtW(l.pv_w)) + tile("home", "Verbrauch", fmtW(l.load_w)) + tile("grid", netz, fmtW(l.grid_w))
       + (l.soc != null || l.battery_w != null ? tile("bat", "Batterie", l.soc != null ? `${l.soc_geschaetzt ? "ca. " : ""}${nf0.format(l.soc)} %` : "–", l.battery_w == null ? "" : l.battery_w > 15 ? `entlädt ${fmtW(l.battery_w)}` : l.battery_w < -15 ? `lädt ${fmtW(l.battery_w)}` : "") : "")
-      + (ev.length ? tile("", "Auto", fmtW(ev.reduce((a, v) => a + (v.w || 0), 0)), esc(ev[0].status || "")) : "");
+      // eine Wallbox: «Auto» wie bisher; mehrere: eine Kachel pro Wallbox mit ihrem Namen
+      + ev.map((v) => tile("ev", ev.length > 1 ? `<span class="t-name">${vName(v)}</span>` : "Auto", fmtW(v.w), evStatus(v))).join("");
+    $("pVerbr").innerHTML = rest.map((v) => `<li><span>${vName(v)}</span><b>${fmtW(v.w)}</b></li>`).join("");
+    $("pVerbrBox").hidden = !rest.length;
     const eig = h.pv_wh > 50 ? Math.max(0, Math.min(100, (100 * (h.pv_wh - (h.export_wh || 0))) / h.pv_wh)) : null;
     const aut = h.load_wh > 50 ? Math.max(0, Math.min(100, (100 * (h.load_wh - (h.import_wh || 0))) / h.load_wh)) : null;
+    // Batterie: nur wenn der Pi die Werte meldet (null = ältere Meldung) und eine Batterie da ist (sonst meldet er 0)
+    const bat = (h.charge_wh != null || h.discharge_wh != null) && (h.charge_wh > 0 || h.discharge_wh > 0 || p.live?.soc != null || p.live?.battery_w != null);
     $("pToday").innerHTML = tile("pv", "Produziert", kwh(h.pv_wh), "kWh") + tile("home", "Verbraucht", kwh(h.load_wh), "kWh") + tile("grid", "Eingespeist", kwh(h.export_wh), "kWh")
-      + tile("grid", "Vom Netz", kwh(h.import_wh), "kWh") + tile("", "Eigenverbrauch", eig == null ? "–" : `${nf0.format(eig)} %`) + tile("", "Autarkie", aut == null ? "–" : `${nf0.format(aut)} %`);
+      + tile("grid", "Vom Netz", kwh(h.import_wh), "kWh") + tile("", "Eigenverbrauch", eig == null ? "–" : `${nf0.format(eig)} %`) + tile("", "Autarkie", aut == null ? "–" : `${nf0.format(aut)} %`)
+      + (bat && h.charge_wh != null ? tile("bat", "Batterie geladen", kwh(h.charge_wh), "kWh") : "") + (bat && h.discharge_wh != null ? tile("bat", "Batterie entladen", kwh(h.discharge_wh), "kWh") : "")
+      + (h.ev_wh > 0 ? tile("ev", "davon Auto", kwh(h.ev_wh), "kWh") : "");
     const t0 = new Date(); t0.setHours(0, 0, 0, 0);
     const d30 = new Date(t0); d30.setDate(d30.getDate() - 29);
     const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    // Verlauf mit Batterie und Auto. Datenbank noch ohne die Spalte ev_w (Seite vor der Datenbank ausgeliefert):
+    // PostgREST antwortet 400, dann ohne die neuen Werte laden.
+    const mwUrl = (cols) => `messwerte?select=${cols}&anlage_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(t0.toISOString())}&order=ts`;
     const [mw, tw] = await Promise.all([
-      get(`messwerte?select=ts,pv_w,load_w&anlage_id=eq.${encodeURIComponent(id)}&ts=gte.${encodeURIComponent(t0.toISOString())}&order=ts`),
+      get(mwUrl("ts,pv_w,load_w,battery_w,soc,ev_w")).catch((e) => { if (e.status !== 400) throw e; return get(mwUrl("ts,pv_w,load_w")); }),
       get(`tageswerte?select=tag,pv_wh,load_wh&anlage_id=eq.${encodeURIComponent(id)}&tag=gte.${iso(d30)}&order=tag`),
     ]);
     if (m !== marke || current !== id) return;
     drawDay(mw, t0.getTime());
+    drawBat(mw, t0.getTime());
     drawDays(tw, d30);
     $("pAdmin").hidden = !admin;
     $("pFern").hidden = !admin;
@@ -181,9 +213,22 @@
     svg.append(el("text", { x: 4, y: 11 }, unit));
     return { W, H, Lp, R, T, B };
   }
+  const hatWert = (rows, k) => rows.some((r) => r[k] != null);
+  // Linie durch die Werte von k; Lücke bei fehlendem Wert oder nach mehr als 15 Minuten ohne Wert
+  function linie(rows, k, x, y) {
+    let d = "", vorher = null;
+    for (const r of rows) {
+      const t = new Date(r.ts).getTime(), v = r[k];
+      if (v == null) { vorher = null; continue; }
+      d += `${vorher == null || t - vorher > 900000 ? "M" : "L"}${x(t).toFixed(1)} ${y(v).toFixed(1)}`;
+      vorher = t;
+    }
+    return d;
+  }
   function drawDay(rows, t0) {
-    const svg = $("chDay");
-    const max = niceMax(Math.max(0.5, ...rows.map((r) => Math.max(r.pv_w || 0, r.load_w || 0) / 1000)));
+    const svg = $("chDay"), auto = hatWert(rows, "ev_w");
+    $("lgEv").hidden = !auto;
+    const max = niceMax(Math.max(0.5, ...rows.map((r) => Math.max(r.pv_w || 0, r.load_w || 0, r.ev_w || 0) / 1000)));
     const f = frame(svg, max, "kW"), span = 86400000;
     const x = (t) => f.Lp + ((t - t0) / span) * (f.W - f.Lp - f.R), y = (w) => f.H - f.B - (w / 1000 / max) * (f.H - f.B - f.T);
     for (let h = 0; h <= 24; h += 6) svg.append(el("text", { x: x(t0 + h * 3600000), y: f.H - 6, "text-anchor": h === 0 ? "start" : h === 24 ? "end" : "middle" }, `${String(h).padStart(2, "0")}:00`));
@@ -193,6 +238,29 @@
     svg.append(el("path", { d: `${path("pv_w")}L${x(last).toFixed(1)} ${y(0)}L${x(first).toFixed(1)} ${y(0)}Z`, class: "pv-a" }));
     svg.append(el("path", { d: path("pv_w"), class: "pv-l" }));
     svg.append(el("path", { d: path("load_w"), class: "ho-l" }));
+    if (auto) svg.append(el("path", { d: linie(rows, "ev_w", x, y), class: "ev-l" }));
+  }
+  // Batterie: Leistung um die Nulllinie (+ oben = Entladen, wie der Pi sie meldet), Ladestand 0–100 % rechts
+  function drawBat(rows, t0) {
+    const svg = $("chBat"), da = hatWert(rows, "battery_w") || hatWert(rows, "soc");
+    $("batBox").hidden = !da;
+    svg.replaceChildren();
+    if (!da) return;
+    const W = Math.max(280, svg.clientWidth || 600), H = 180, Lp = 42, R = 34, T = 16, B = 24, mitte = T + (H - B - T) / 2;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const max = niceMax(Math.max(0.5, ...rows.map((r) => Math.abs(r.battery_w || 0) / 1000)) * 2) / 2;
+    const x = (t) => Lp + ((t - t0) / 86400000) * (W - Lp - R);
+    const y = (w) => mitte - (w / 1000 / max) * (mitte - T), ys = (s) => H - B - (Math.max(0, Math.min(100, s)) / 100) * (H - B - T);
+    for (const [i, v] of [[-1, -max], [0, 0], [1, max]]) {
+      svg.append(el("line", { x1: Lp, x2: W - R, y1: y(v * 1000), y2: y(v * 1000), class: i ? "g" : "g null" }));
+      svg.append(el("text", { x: Lp - 6, y: y(v * 1000) + 4, "text-anchor": "end" }, (max < 4 && v % 1 ? nf1 : nf0).format(v)));
+    }
+    for (const s of [0, 50, 100]) svg.append(el("text", { x: W - R + 4, y: ys(s) + 4 }, String(s)));
+    svg.append(el("text", { x: 4, y: 11 }, "kW"));
+    svg.append(el("text", { x: W - 4, y: 11, "text-anchor": "end" }, "%"));
+    for (let h = 0; h <= 24; h += 6) svg.append(el("text", { x: x(t0 + h * 3600000), y: H - 6, "text-anchor": h === 0 ? "start" : h === 24 ? "end" : "middle" }, `${String(h).padStart(2, "0")}:00`));
+    if (hatWert(rows, "soc")) svg.append(el("path", { d: linie(rows, "soc", x, ys), class: "soc-l" }));
+    if (hatWert(rows, "battery_w")) svg.append(el("path", { d: linie(rows, "battery_w", x, y), class: "bat-l" }));
   }
   function drawDays(rows, start) {
     const svg = $("chDays");
@@ -359,6 +427,17 @@
     const m = marke;
     if (!fern.faktor) return;
     try { await mfaPruefen(fern.faktor.id, $("mfaCode").value.trim()); } catch (e) { if (m === marke) { $("mfaCode").value = ""; showErr("mfaErr", e); } onErr(e); }
+  });
+  $("fListMfa").addEventListener("submit", async (ev) => {
+    ev.preventDefault(); $("listMfaErr").hidden = true;
+    const m = marke, f = listFaktor;
+    if (!f || !admin || $("vList").hidden) return;
+    try {
+      await mfaPruefen(f.id, $("listMfaCode").value.trim());
+      if (m !== marke) return;
+      $("listMfaCode").value = "";
+      await listeMfa();
+    } catch (e) { if (m === marke) { $("listMfaCode").value = ""; showErr("listMfaErr", e); } onErr(e); }
   });
   $("mfaSetup").addEventListener("click", async () => {
     $("mfaErr").hidden = true;
@@ -791,14 +870,14 @@
   // anm und marke (in show) ändern sich, damit keine noch laufende Abfrage danach etwas einträgt.
   function abmeldenLokal() {
     anm++;
-    setSess(null); plants = []; current = null; admin = false; anlage = null;
-    ["plants", "members", "summary", "pNow", "pToday", "tokenText", "pName", "pMeta", "pAlarm", "pCurtail", "chDay", "chDays", "who", "memErr", "listErr"].forEach((id) => { $(id).textContent = ""; });
+    setSess(null); plants = []; current = null; admin = false; anlage = null; listFaktor = null;
+    ["plants", "members", "summary", "pNow", "pVerbr", "pToday", "tokenText", "pName", "pMeta", "pAlarm", "pCurtail", "chDay", "chBat", "chDays", "who", "memErr", "listErr", "listMfaErr"].forEach((id) => { $(id).textContent = ""; });
     $("pAdmin").hidden = true; $("addOpen").hidden = true; $("tokenBox").hidden = true; $("fAdd").hidden = true;
     $("pAlarm").hidden = true; $("pCurtail").hidden = true;
     fernLeeren(); $("pFern").hidden = true;
     dokLeeren();                                         // bricht Laden und Hochladen ab, gibt Blob-Adressen frei
     $("pState").textContent = ""; $("pState").className = "pill";
-    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel"].forEach((id) => { $(id).value = ""; });
+    ["email", "pw", "mEmail", "npw", "aName", "aOrt", "aKwp", "dokTitel", "dokNeuTitel", "listMfaCode"].forEach((id) => { $(id).value = ""; });
     // alle hidden-, disabled- und Knopfzustände wie beim ersten Laden der Seite
     AUSGANG.forEach(([n, h, d, t]) => { n.hidden = h; n.disabled = d; if (t !== null) n.textContent = t; });
     show("vLogin");
