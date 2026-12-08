@@ -213,7 +213,7 @@ Am echten Projekt nachgesehen (14.11.2026, nur lesend):
 
 ## Geräte im Portal (Stufe 4, Teil 1)
 
-> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein neuer Pi-Stand nötig: alles kommt aus dem, was Pi 1.5.0 und 1.6.0 schon melden.
+> **Stand (08.12.2026):** ausgeliefert am 08.12.2026 (Datenbank eingespielt, Portal aus `stabil` fd5bc5c veröffentlicht; Test-Pi meldet danach weiter). Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein neuer Pi-Stand nötig: alles kommt aus dem, was Pi 1.5.0 und 1.6.0 schon melden.
 
 Was als `[[geraet]]` der Anlage eingetragen ist, sieht der Eigentümer (und Solarmaa) wie im Pi-Dashboard. Mieterzähler (`[[haus.einheit.zaehler]]`) kommen nicht ins Portal.
 
