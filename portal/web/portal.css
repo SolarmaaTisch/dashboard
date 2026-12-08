@@ -68,6 +68,7 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--violet); ou
 /* Geräte (Stufe 4): Wallboxen, weitere Verbraucher, Auto und Batterie im Verlauf */
 .tile.ev { border-left-color: var(--c-ev); }
 .tile span.t-name { overflow-wrap: anywhere; }
+.tile { min-width: 0; } .tile small { overflow-wrap: anywhere; }
 .verbr li span { min-width: 0; overflow-wrap: anywhere; }
 .legend { flex-wrap: wrap; }
 .lg.ev::before { background: var(--c-ev); } .lg.bat::before { background: var(--c-bat); } .lg.soc::before { background: var(--c-grid); }

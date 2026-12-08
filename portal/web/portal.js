@@ -155,7 +155,7 @@
     $("pAlarm").textContent = alarme.map((a) => a.text).join(" · ");
     $("pCurtail").hidden = !(online(p) && p.abregelung?.aktiv);
     $("pCurtail").textContent = `Einspeisung abgeregelt: ${p.abregelung?.grund || "negativer Strompreis"}${p.abregelung?.modus === "simulation" ? " (Simulation)" : ""}`;
-    const tile = (cls, label, val, sub) => `<div class="tile ${cls}"><span>${label}</span><b>${val}</b>${sub ? ` <small>${sub}</small>` : ""}</div>`;
+    const tile = (cls, label, val, sub) => `<div class="tile ${cls}"><span>${label}</span><b>${val}</b>${sub && !(val === "–" && sub === "kWh") ? ` <small>${sub}</small>` : ""}</div>`;
     const netz = l.grid_w == null ? "Netz" : l.grid_w < -15 ? "Einspeisung" : l.grid_w > 15 ? "Netzbezug" : "Netz";
     // Verbraucher kommen vom Pi (Namen aus seiner Konfiguration): nur über esc() ins Dokument
     const verbr = Array.isArray(l.verbraucher) ? l.verbraucher.filter((v) => v && typeof v === "object") : [];
