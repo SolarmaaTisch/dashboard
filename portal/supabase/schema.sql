@@ -59,6 +59,14 @@
 --     Person. Anlegen, Ändern, Löschen, «erledigt» und den Verlauf: nur Solarmaa-Konten mit Zwei-Faktor.
 --   * Keine E-Mail (Entscheid von Tin vom 08.12.2026: Hinweise vorerst nur im Portal).
 
+-- Nachrichten (Stufe 4, Teil 4, Entscheide E10, F12 bis F15)
+--   * Pro Anlage ein Verlauf zwischen den Kundenkonten der Anlage und Solarmaa. Alle Kundenkonten der Anlage sehen
+--     alle Nachrichten; als Absender von Solarmaa sehen Kunden nur «Solarmaa». Solarmaa liest und schreibt nur mit
+--     Zwei-Faktor; Kunden brauchen keinen. Keine Anhänge, kein Löschen im Portal; mit der Anlage gelöscht.
+--   * Text 1 bis 4000 Zeichen (nach dem Bereinigen); höchstens 10 Nachrichten pro Stunde und 30 in 24 Stunden pro
+--     Konto und Anlage. «Gelesen» gilt pro Seite (Kunde bzw. Solarmaa), nicht pro Konto.
+--   * Tabelle für niemanden per REST lesbar; nur über die Funktionen unten. Keine E-Mail (vorerst).
+
 -- Update-Pakete für die Pis (Entscheid E9)
 --   * Öffentlicher Storage-Bucket «pi-pakete»: <kanal>/freigabe.txt und <kanal>/solarmaa-dash-<version>.tar.gz.
 --     Die Pakete enthalten keine Geheimnisse; geschützt sind sie durch die Signatur, die jeder Pi prüft.
@@ -197,7 +205,26 @@ create table if not exists public.wartung_verlauf (
 );
 create index if not exists wartung_verlauf_arbeit on public.wartung_verlauf (arbeit_id, datum desc);
 
+-- Nachrichten zwischen Kunde und Solarmaa, pro Anlage. Werden mit der Anlage gelöscht, sonst nie (kein Löschen
+-- im Portal). autor_email ist für Kunden nie sichtbar, wenn die Nachricht von Solarmaa stammt. Text: 1 bis 4000
+-- Zeichen, ohne Steuer- und Richtungszeichen ausser dem Zeilenumbruch (bereinigt in nachricht_text()).
+create table if not exists public.nachrichten (
+  id uuid primary key default gen_random_uuid(),
+  anlage_id uuid not null references public.anlagen (id) on delete cascade,
+  von_solarmaa boolean not null,
+  autor uuid references auth.users (id) on delete set null,   -- null: Konto inzwischen gelöscht
+  autor_email text not null default '',
+  text text not null check (char_length(text) between 1 and 4000
+                            and text !~ '[\x01-\x09\x0b-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]'),
+  erstellt timestamptz not null default now(),
+  gelesen_solarmaa_am timestamptz,             -- Nachricht eines Kunden von Solarmaa gelesen
+  gelesen_kunde_am timestamptz                 -- Nachricht von Solarmaa von einem Kundenkonto der Anlage gelesen
+);
+create index if not exists nachrichten_anlage on public.nachrichten (anlage_id, erstellt desc);
+create index if not exists nachrichten_autor on public.nachrichten (autor, anlage_id, erstellt desc);
+
 alter table public.befehle enable row level security;
+alter table public.nachrichten enable row level security;
 alter table public.wartung_arbeiten enable row level security;
 alter table public.wartung_verlauf enable row level security;
 alter table public.dokumente enable row level security;
@@ -285,6 +312,8 @@ revoke all on public.pvgis_erwartung from anon, authenticated;
 grant select (anlage_id, kwh, geaendert) on public.pvgis_erwartung to authenticated;
 -- Wartung: keine Regel, kein Recht. Lesen und Schreiben nur über die Funktionen (security definer) unten.
 revoke all on public.wartung_arbeiten, public.wartung_verlauf from anon, authenticated;
+-- Nachrichten: ebenso nur über die Funktionen unten.
+revoke all on public.nachrichten from anon, authenticated;
 
 -- ---------------------------------------------------------------- Pi meldet Daten
 -- Zahl aus einem JSON-Objekt: nur eine JSON-Zahl zwischen lo und hi, sonst null. Wirft nie
@@ -990,6 +1019,142 @@ begin
 end;
 $$;
 
+-- ---------------------------------------------------------------- Nachrichten (Stufe 4, Teil 4)
+-- Text bereinigen: Zeilenende \r\n und \r werden \n, Tabulator wird Leerzeichen; übrige Steuer- und Richtungszeichen
+-- werden entfernt (nicht abgelehnt: sie sind unsichtbar und kommen beim Einfügen aus anderen Programmen mit, eine
+-- Ablehnung wäre für Kunden nicht verständlich). Danach Leerzeichen und Zeilenumbrüche am Anfang und Ende weg.
+-- Prüft keine Rechte: für niemanden freigegeben.
+create or replace function public.nachricht_text(p_text text) returns text
+language sql immutable set search_path = pg_catalog as $$
+  select btrim(regexp_replace(replace(replace(replace(coalesce(p_text, ''), E'\r\n', E'\n'), E'\r', E'\n'), E'\t', ' '),
+                              '[\x01-\x09\x0b-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]', '', 'g'), E' \n');
+$$;
+
+-- Rolle des angemeldeten Kontos für die Nachrichten einer Anlage: 'solarmaa' (nur mit Zwei-Faktor), 'kunde'
+-- (Mitglied der Anlage) oder Fehler 42501. Prüft keine Rechte weiter: für niemanden freigegeben.
+create or replace function public.nachricht_rolle(p_anlage uuid) returns text
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if auth.uid() is null or p_anlage is null then raise exception 'kein Zugriff' using errcode = '42501'; end if;
+  if public.ist_admin() then
+    if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+    if not exists (select 1 from public.anlagen where id = p_anlage) then
+      raise exception 'Anlage nicht gefunden' using errcode = '02000';
+    end if;
+    return 'solarmaa';
+  end if;
+  if exists (select 1 from public.mitglieder where anlage_id = p_anlage and user_id = auth.uid()) then return 'kunde'; end if;
+  raise exception 'kein Zugriff' using errcode = '42501';
+end;
+$$;
+
+-- Nachricht senden. Kunde nur in eine eigene Anlage, Solarmaa nur mit Zwei-Faktor. Höchstens 10 Nachrichten pro
+-- Stunde und 30 in 24 Stunden pro Konto und Anlage (gleitend gezählt; die Sperre pro Konto und Anlage verhindert,
+-- dass gleichzeitige Aufrufe die Grenze überspringen). Gibt { id, erstellt } zurück.
+create or replace function public.nachricht_senden(p_anlage uuid, p_text text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_rolle text := public.nachricht_rolle(p_anlage); v_text text := public.nachricht_text(p_text);
+  v_uid uuid := auth.uid(); v_stunde int; v_tag int; mail text; v_id uuid; v_erstellt timestamptz;
+begin
+  if char_length(v_text) = 0 then
+    raise exception 'Die Nachricht ist leer.' using errcode = '22023';
+  end if;
+  if char_length(v_text) > 4000 then
+    raise exception 'Die Nachricht ist zu lang (höchstens 4000 Zeichen).' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('nachricht ' || v_uid::text || ' ' || p_anlage::text, 0));
+  select count(*) filter (where erstellt > now() - interval '1 hour'), count(*)
+    into v_stunde, v_tag
+    from public.nachrichten where autor = v_uid and anlage_id = p_anlage and erstellt > now() - interval '24 hours';
+  if v_stunde >= 10 then
+    raise exception 'Zu viele Nachrichten: höchstens 10 pro Stunde. Bitte später erneut senden.' using errcode = 'P0001';
+  end if;
+  if v_tag >= 30 then
+    raise exception 'Zu viele Nachrichten: höchstens 30 in 24 Stunden. Bitte später erneut senden.' using errcode = 'P0001';
+  end if;
+  select email into mail from auth.users where id = v_uid;
+  insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text)
+  values (p_anlage, v_rolle = 'solarmaa', v_uid, coalesce(mail, ''), v_text)
+  returning id, erstellt into v_id, v_erstellt;
+  return jsonb_build_object('id', v_id, 'erstellt', v_erstellt);
+end;
+$$;
+
+-- Verlauf einer Anlage, neueste zuerst: höchstens p_anzahl (1 bis 50) Nachrichten vor p_vor (null = die neuesten).
+-- { nachrichten: [ {id, von_solarmaa, absender, eigene, text, erstellt, neu} ], mehr }. absender für Kunden:
+-- «Solarmaa» (nie die E-Mail), «Sie» für eigene, sonst die E-Mail des anderen Kundenkontos. Für Solarmaa: «Sie»
+-- für eigene, sonst die E-Mail (bei Solarmaa-Konten mit «Solarmaa» davor). neu: von der Gegenseite und von der
+-- eigenen Seite noch nicht gelesen.
+create or replace function public.nachrichten_liste(p_anlage uuid, p_vor timestamptz default null, p_anzahl int default 50)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_rolle text := public.nachricht_rolle(p_anlage); v_uid uuid := auth.uid(); v jsonb; v_mehr boolean;
+begin
+  if p_anzahl is null or p_anzahl not between 1 and 50 then
+    raise exception 'Anzahl: 1 bis 50' using errcode = '22023';
+  end if;
+  -- eine Nachricht mehr lesen als verlangt: gibt es sie, gibt es ältere (mehr = true)
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', x.id, 'von_solarmaa', x.von_solarmaa, 'eigene', x.autor is not distinct from v_uid,
+           'absender', case when x.autor is not distinct from v_uid then 'Sie'
+                            when x.von_solarmaa and v_rolle = 'kunde' then 'Solarmaa'
+                            when x.von_solarmaa then 'Solarmaa (' || coalesce(nullif(x.autor_email, ''), 'Konto gelöscht') || ')'
+                            else coalesce(nullif(x.autor_email, ''), 'Kundenkonto') end,
+           'text', x.text, 'erstellt', x.erstellt,
+           'neu', case when v_rolle = 'kunde' then x.von_solarmaa and x.gelesen_kunde_am is null
+                       else not x.von_solarmaa and x.gelesen_solarmaa_am is null end)
+         order by x.erstellt desc, x.id desc) filter (where x.nr <= p_anzahl), '[]'::jsonb),
+         count(*) > p_anzahl
+    into v, v_mehr
+    from (select y.*, row_number() over (order by y.erstellt desc, y.id desc) as nr from public.nachrichten y
+           where y.anlage_id = p_anlage and (p_vor is null or y.erstellt < p_vor)
+           order by y.erstellt desc, y.id desc limit p_anzahl + 1) x;
+  return jsonb_build_object('nachrichten', v, 'mehr', coalesce(v_mehr, false));
+end;
+$$;
+
+-- Nachrichten der Gegenseite als gelesen markieren (für die ganze eigene Seite: alle Kundenkonten der Anlage bzw.
+-- Solarmaa). p_bis: nur bis zu dieser Zeit (die neueste angezeigte Nachricht), damit eine eben eingetroffene, noch
+-- nicht angezeigte Nachricht neu bleibt; null = alle. Gibt die Zahl der markierten Nachrichten zurück.
+create or replace function public.nachrichten_gelesen(p_anlage uuid, p_bis timestamptz default null)
+returns int language plpgsql security definer set search_path = public as $$
+declare v_rolle text := public.nachricht_rolle(p_anlage); n int;
+begin
+  if v_rolle = 'kunde' then
+    update public.nachrichten set gelesen_kunde_am = now()
+     where anlage_id = p_anlage and von_solarmaa and gelesen_kunde_am is null and (p_bis is null or erstellt <= p_bis);
+  else
+    update public.nachrichten set gelesen_solarmaa_am = now()
+     where anlage_id = p_anlage and not von_solarmaa and gelesen_solarmaa_am is null and (p_bis is null or erstellt <= p_bis);
+  end if;
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+
+-- Ungelesene Nachrichten pro Anlage für die Anlagenliste: [ {anlage_id, anzahl} ], nur Anlagen mit mindestens
+-- einer. Kunde: Nachrichten von Solarmaa in seinen Anlagen. Solarmaa mit Zwei-Faktor: Nachrichten von Kunden in
+-- allen Anlagen. Solarmaa ohne Zwei-Faktor: leer (Entscheid F12: Lesen nur mit Zwei-Faktor).
+create or replace function public.nachrichten_ungelesen()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if auth.uid() is null then raise exception 'kein Zugriff' using errcode = '42501'; end if;
+  if public.ist_admin() then
+    if not public.hat_2fa() then return '[]'::jsonb; end if;
+    select coalesce(jsonb_agg(jsonb_build_object('anlage_id', anlage_id, 'anzahl', n) order by anlage_id), '[]'::jsonb) into v
+      from (select anlage_id, count(*)::int as n from public.nachrichten
+             where not von_solarmaa and gelesen_solarmaa_am is null group by anlage_id) s;
+  else
+    select coalesce(jsonb_agg(jsonb_build_object('anlage_id', anlage_id, 'anzahl', n) order by anlage_id), '[]'::jsonb) into v
+      from (select x.anlage_id, count(*)::int as n from public.nachrichten x
+             join public.mitglieder m on m.anlage_id = x.anlage_id and m.user_id = auth.uid()
+             where x.von_solarmaa and x.gelesen_kunde_am is null group by x.anlage_id) s;
+  end if;
+  return v;
+end;
+$$;
+
 -- Alte 5-Minuten-Werte aufräumen (Tageswerte bleiben). Bei Bedarf als Cron-Job einrichten.
 create or replace function public.aufraeumen(p_tage int default 400)
 returns void language sql security definer set search_path = public as $$
@@ -1036,6 +1201,13 @@ revoke execute on function public.wartung_faellig_am(date, int), public.wartung_
 grant execute on function public.wartung_liste(uuid), public.wartung_setzen(uuid, uuid, text, int, date, boolean),
   public.wartung_loeschen(uuid), public.wartung_erledigt(uuid, date, text), public.wartung_verlauf(uuid), public.wartung_faellig(int)
   to authenticated;
+-- Nachrichten: Die Funktionen prüfen die Rechte selbst; nachricht_text() und nachricht_rolle() sind für niemanden
+-- freigegeben. anon erhält nichts.
+revoke execute on function public.nachricht_text(text), public.nachricht_rolle(uuid), public.nachricht_senden(uuid, text),
+  public.nachrichten_liste(uuid, timestamptz, int), public.nachrichten_gelesen(uuid, timestamptz), public.nachrichten_ungelesen()
+  from public, anon, authenticated;
+grant execute on function public.nachricht_senden(uuid, text), public.nachrichten_liste(uuid, timestamptz, int),
+  public.nachrichten_gelesen(uuid, timestamptz), public.nachrichten_ungelesen() to authenticated;
 
 -- ---------------------------------------------------------------- Anlagedoku: Storage-Bucket und Regeln
 -- Privater Bucket; Grenze und Typen setzt Supabase Storage beim Hochladen durch. Jedes Einspielen setzt
