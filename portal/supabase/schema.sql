@@ -993,8 +993,8 @@ $$;
 
 -- Fällige Arbeiten pro Anlage für die Anlagenliste: nur Anlagen mit mindestens einer überfälligen, bald fälligen
 -- (bis heute + p_tage_voraus) oder datumlosen Arbeit. Nur Solarmaa. Zwei-Faktor ist hier nicht nötig: Es kommen
--- nur Zahlen pro Anlage heraus (keine Namen, keine Bemerkungen), und dieselben Arbeiten zeigt wartung_liste()
--- Solarmaa ohnehin ohne Zwei-Faktor; so sieht Solarmaa Fälliges schon vor der Zwei-Faktor-Bestätigung.
+-- nur Zahlen pro Anlage heraus (keine Namen, keine Bemerkungen); so sieht Solarmaa Fälliges schon vor der
+-- Zwei-Faktor-Bestätigung. (Die Arbeiten selbst zeigt wartung_liste() ohne Zwei-Faktor nur ohne die internen.)
 create or replace function public.wartung_faellig(p_tage_voraus int default 30)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare v_heute date := public.wartung_heute(); v jsonb;
