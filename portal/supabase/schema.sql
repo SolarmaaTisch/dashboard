@@ -49,6 +49,16 @@
 --   * pvgis_vergleich() liefert pro Monat Erwartung, gemessene Produktion (Summe tageswerte.pv_wh) und
 --     wie viele Tage Daten haben, nur bis gestern («heute» in Europe/Zurich). Bewertet wird in der Seite.
 
+-- Wartung (Stufe 4, Teil 3, Entscheid E10)
+--   * Pro Anlage Arbeiten mit Name, Intervall in Monaten und letztem Datum. Fällig am = letztes Datum + Intervall
+--     (Monatsrechnung von Postgres: 31.01. + 1 Monat = 28./29.02.). Die Seite rechnet nie selbst.
+--   * Status: ueberfaellig (fällig am vor heute), bald (fällig am bis heute + 30 Tage), ok, ohne_datum
+--     (noch nie erledigt bzw. Datum unbekannt). «heute» gilt in Europe/Zurich.
+--   * Tabellen für niemanden per REST lesbar; gelesen und geschrieben wird nur über die Funktionen unten.
+--     Kunden sehen über wartung_liste() nur die Arbeiten ihrer Anlage mit sichtbar_kunde, ohne Bemerkung und
+--     Person. Anlegen, Ändern, Löschen, «erledigt» und den Verlauf: nur Solarmaa-Konten mit Zwei-Faktor.
+--   * Keine E-Mail (Entscheid von Tin vom 08.12.2026: Hinweise vorerst nur im Portal).
+
 -- Update-Pakete für die Pis (Entscheid E9)
 --   * Öffentlicher Storage-Bucket «pi-pakete»: <kanal>/freigabe.txt und <kanal>/solarmaa-dash-<version>.tar.gz.
 --     Die Pakete enthalten keine Geheimnisse; geschützt sind sie durch die Signatur, die jeder Pi prüft.
@@ -162,7 +172,34 @@ create table if not exists public.pvgis_erwartung (
   geaendert_von text not null default ''       -- für niemanden per REST lesbar
 );
 
+-- Wartung: Arbeiten pro Anlage und der Verlauf «erledigt». Beides wird mit der Anlage gelöscht.
+-- Name ohne Steuer- und Richtungszeichen (wie Gerätenamen in pi_melden()).
+create table if not exists public.wartung_arbeiten (
+  id uuid primary key default gen_random_uuid(),
+  anlage_id uuid not null references public.anlagen (id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 80 and name !~ '[\x01-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]'),
+  intervall_monate int not null check (intervall_monate between 1 and 120),
+  letztes_datum date,                          -- null = noch nie erledigt bzw. unbekannt
+  sichtbar_kunde boolean not null default true,
+  erstellt timestamptz not null default now(),
+  geaendert timestamptz
+);
+create index if not exists wartung_arbeiten_anlage on public.wartung_arbeiten (anlage_id);
+
+create table if not exists public.wartung_verlauf (
+  id uuid primary key default gen_random_uuid(),
+  arbeit_id uuid not null references public.wartung_arbeiten (id) on delete cascade,
+  anlage_id uuid not null references public.anlagen (id) on delete cascade,
+  datum date not null,
+  bemerkung text not null default '' check (char_length(bemerkung) <= 500 and bemerkung !~ '[\x01-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]'),
+  erledigt_von text not null default '',       -- für niemanden lesbar (auch nicht über wartung_verlauf())
+  erstellt timestamptz not null default now()
+);
+create index if not exists wartung_verlauf_arbeit on public.wartung_verlauf (arbeit_id, datum desc);
+
 alter table public.befehle enable row level security;
+alter table public.wartung_arbeiten enable row level security;
+alter table public.wartung_verlauf enable row level security;
 alter table public.dokumente enable row level security;
 alter table public.pvgis_erwartung enable row level security;
 alter table public.anlagen_konfig enable row level security;
@@ -246,6 +283,8 @@ grant select (id, anlage_id, pfad, titel, kategorie, dateiname, typ, groesse, si
 -- PVGIS: alles ausser geaendert_von; geschrieben wird nur über pvgis_setzen() und pvgis_loeschen()
 revoke all on public.pvgis_erwartung from anon, authenticated;
 grant select (anlage_id, kwh, geaendert) on public.pvgis_erwartung to authenticated;
+-- Wartung: keine Regel, kein Recht. Lesen und Schreiben nur über die Funktionen (security definer) unten.
+revoke all on public.wartung_arbeiten, public.wartung_verlauf from anon, authenticated;
 
 -- ---------------------------------------------------------------- Pi meldet Daten
 -- Zahl aus einem JSON-Objekt: nur eine JSON-Zahl zwischen lo und hi, sonst null. Wirft nie
@@ -772,6 +811,177 @@ begin
 end;
 $$;
 
+-- ---------------------------------------------------------------- Wartung (Stufe 4, Teil 3)
+-- Fälligkeit einer Arbeit. Prüft keine Rechte: für niemanden freigegeben, nur über die Funktionen unten
+-- erreichbar. Monatsrechnung von Postgres: Gibt es den Tag im Zielmonat nicht, gilt der letzte Tag des Monats
+-- (31.01. + 1 Monat = 28.02. bzw. 29.02., 29.02. + 12 Monate = 28.02.).
+create or replace function public.wartung_faellig_am(p_letztes date, p_monate int) returns date
+language sql immutable set search_path = pg_catalog as $$
+  select (p_letztes + make_interval(months => p_monate))::date;
+$$;
+
+-- Status: ohne_datum | ueberfaellig (fällig am vor heute) | bald (fällig am bis heute + p_tage) | ok
+create or replace function public.wartung_status(p_faellig date, p_heute date, p_tage int) returns text
+language sql immutable set search_path = pg_catalog as $$
+  select case when p_faellig is null then 'ohne_datum'
+              when p_faellig < p_heute then 'ueberfaellig'
+              when p_faellig <= p_heute + p_tage then 'bald'
+              else 'ok' end;
+$$;
+
+create or replace function public.wartung_heute() returns date
+language sql stable set search_path = pg_catalog as $$
+  select (now() at time zone 'Europe/Zurich')::date;
+$$;
+
+-- Name und Bemerkung: getrimmt; Steuer- und Richtungszeichen werden abgelehnt (nicht still entfernt).
+create or replace function public.wartung_text_ok(p_text text) returns boolean
+language sql immutable set search_path = pg_catalog as $$
+  select p_text !~ '[\x01-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]';
+$$;
+
+-- Arbeiten einer Anlage für die Seite: { heute, arbeiten: [ {id, name, intervall_monate, letztes_datum,
+-- faellig_am, status, sichtbar_kunde} ] }. Kunde nur eigene Anlage und nur Arbeiten mit sichtbar_kunde;
+-- Solarmaa jede Anlage und alle Arbeiten (lesen auch ohne Zwei-Faktor, wie die Anlage selbst). Bemerkungen und
+-- wer erledigt hat, stehen nie darin.
+create or replace function public.wartung_liste(p_anlage uuid)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_heute date := public.wartung_heute(); v_admin boolean := public.ist_admin(); v jsonb;
+begin
+  if auth.uid() is null or p_anlage is null or not public.darf_anlage(p_anlage) then
+    raise exception 'kein Zugriff' using errcode = '42501';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', x.id, 'name', x.name, 'intervall_monate', x.intervall_monate, 'letztes_datum', x.letztes_datum,
+           'faellig_am', x.faellig, 'status', public.wartung_status(x.faellig, v_heute, 30), 'sichtbar_kunde', x.sichtbar_kunde)
+         order by x.faellig nulls first, x.name, x.id), '[]'::jsonb)
+    into v
+    from (select a.*, public.wartung_faellig_am(a.letztes_datum, a.intervall_monate) as faellig
+            from public.wartung_arbeiten a
+           where a.anlage_id = p_anlage and (v_admin or a.sichtbar_kunde)) x;
+  return jsonb_build_object('heute', v_heute, 'arbeiten', v);
+end;
+$$;
+
+-- Arbeit anlegen (p_id null) oder ändern. Nur Solarmaa mit Zwei-Faktor. Das letzte Datum lässt sich hier frei
+-- setzen oder leeren (Korrektur); nie in der Zukunft. Gibt die id zurück.
+create or replace function public.wartung_setzen(p_id uuid, p_anlage uuid, p_name text, p_intervall int,
+  p_letztes date, p_sichtbar boolean)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v_name text := btrim(coalesce(p_name, '')); v_id uuid;
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  if p_anlage is null or not exists (select 1 from public.anlagen where id = p_anlage) then
+    raise exception 'Anlage nicht gefunden' using errcode = '02000';
+  end if;
+  if char_length(v_name) not between 1 and 80 or not public.wartung_text_ok(v_name) then
+    raise exception 'Name: 1 bis 80 Zeichen, ohne Steuerzeichen' using errcode = '22023';
+  end if;
+  if p_intervall is null or p_intervall not between 1 and 120 then
+    raise exception 'Intervall: 1 bis 120 Monate' using errcode = '22023';
+  end if;
+  if p_letztes is not null and (p_letztes > public.wartung_heute() or p_letztes < date '2000-01-01') then
+    raise exception 'Datum nicht in der Zukunft und nicht vor 2000' using errcode = '22023';
+  end if;
+  if p_id is null then
+    insert into public.wartung_arbeiten (anlage_id, name, intervall_monate, letztes_datum, sichtbar_kunde)
+    values (p_anlage, v_name, p_intervall, p_letztes, coalesce(p_sichtbar, true))
+    returning id into v_id;
+  else
+    -- nie in eine andere Anlage verschieben
+    update public.wartung_arbeiten
+       set name = v_name, intervall_monate = p_intervall, letztes_datum = p_letztes,
+           sichtbar_kunde = coalesce(p_sichtbar, sichtbar_kunde), geaendert = now()
+     where id = p_id and anlage_id = p_anlage
+    returning id into v_id;
+    if v_id is null then raise exception 'Arbeit nicht gefunden' using errcode = '02000'; end if;
+  end if;
+  return v_id;
+end;
+$$;
+
+-- Arbeit samt Verlauf löschen. Nur Solarmaa mit Zwei-Faktor.
+create or replace function public.wartung_loeschen(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  delete from public.wartung_arbeiten where id = p_id;
+  if not found then raise exception 'Arbeit nicht gefunden' using errcode = '02000'; end if;
+end;
+$$;
+
+-- Arbeit als erledigt eintragen (Standard: heute). Nur Solarmaa mit Zwei-Faktor. Datum nicht in der Zukunft.
+-- Das letzte Datum wird das spätere von bisher und neu: Ein nachgetragener älterer Einsatz steht im Verlauf,
+-- verschiebt die Fälligkeit aber nicht nach vorne.
+create or replace function public.wartung_erledigt(p_id uuid, p_datum date default null, p_bemerkung text default '')
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  v_heute date := public.wartung_heute(); v_datum date := coalesce(p_datum, public.wartung_heute());
+  v_bem text := btrim(coalesce(p_bemerkung, '')); v_anlage uuid; mail text;
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  if v_datum > v_heute or v_datum < date '2000-01-01' then
+    raise exception 'Datum nicht in der Zukunft und nicht vor 2000' using errcode = '22023';
+  end if;
+  if char_length(v_bem) > 500 or not public.wartung_text_ok(v_bem) then
+    raise exception 'Bemerkung: hoechstens 500 Zeichen, ohne Steuerzeichen' using errcode = '22023';
+  end if;
+  select anlage_id into v_anlage from public.wartung_arbeiten where id = p_id for update;
+  if v_anlage is null then raise exception 'Arbeit nicht gefunden' using errcode = '02000'; end if;
+  select email into mail from auth.users where id = auth.uid();
+  insert into public.wartung_verlauf (arbeit_id, anlage_id, datum, bemerkung, erledigt_von)
+  values (p_id, v_anlage, v_datum, v_bem, coalesce(mail, ''));
+  update public.wartung_arbeiten set letztes_datum = greatest(letztes_datum, v_datum), geaendert = now() where id = p_id;
+end;
+$$;
+
+-- Verlauf einer Arbeit (neueste zuerst, höchstens 100). Nur Solarmaa mit Zwei-Faktor. Ohne erledigt_von.
+create or replace function public.wartung_verlauf(p_arbeit uuid)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if not public.hat_2fa() then raise exception 'Zwei-Faktor-Anmeldung noetig' using errcode = '42501'; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'datum', x.datum, 'bemerkung', x.bemerkung, 'erstellt', x.erstellt)
+                            order by x.datum desc, x.erstellt desc), '[]'::jsonb)
+    into v
+    from (select id, datum, bemerkung, erstellt from public.wartung_verlauf where arbeit_id = p_arbeit
+           order by datum desc, erstellt desc limit 100) x;
+  return v;
+end;
+$$;
+
+-- Fällige Arbeiten pro Anlage für die Anlagenliste: nur Anlagen mit mindestens einer überfälligen, bald fälligen
+-- (bis heute + p_tage_voraus) oder datumlosen Arbeit. Nur Solarmaa. Zwei-Faktor ist hier nicht nötig: Es kommen
+-- nur Zahlen pro Anlage heraus (keine Namen, keine Bemerkungen), und dieselben Arbeiten zeigt wartung_liste()
+-- Solarmaa ohnehin ohne Zwei-Faktor; so sieht Solarmaa Fälliges schon vor der Zwei-Faktor-Bestätigung.
+create or replace function public.wartung_faellig(p_tage_voraus int default 30)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare v_heute date := public.wartung_heute(); v jsonb;
+begin
+  if not public.ist_admin() then raise exception 'nur fuer Solarmaa' using errcode = '42501'; end if;
+  if p_tage_voraus is null or p_tage_voraus not between 0 and 365 then
+    raise exception 'Vorlauf: 0 bis 365 Tage' using errcode = '22023';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('anlage_id', s.anlage_id, 'ueberfaellig', s.ueberfaellig, 'bald', s.bald,
+                                               'ohne_datum', s.ohne_datum, 'anzahl', s.ueberfaellig + s.bald + s.ohne_datum)
+                            order by s.anlage_id), '[]'::jsonb)
+    into v
+    from (select anlage_id,
+                 count(*) filter (where st = 'ueberfaellig')::int as ueberfaellig,
+                 count(*) filter (where st = 'bald')::int as bald,
+                 count(*) filter (where st = 'ohne_datum')::int as ohne_datum
+            from (select anlage_id, public.wartung_status(public.wartung_faellig_am(letztes_datum, intervall_monate), v_heute, p_tage_voraus) as st
+                    from public.wartung_arbeiten) a
+           where st <> 'ok'
+           group by anlage_id) s;
+  return v;
+end;
+$$;
+
 -- Alte 5-Minuten-Werte aufräumen (Tageswerte bleiben). Bei Bedarf als Cron-Job einrichten.
 create or replace function public.aufraeumen(p_tage int default 400)
 returns void language sql security definer set search_path = public as $$
@@ -810,6 +1020,14 @@ revoke execute on function public.pvgis_setzen(uuid, numeric[]), public.pvgis_lo
   public.pvgis_vergleich(uuid, int), public.pvgis_rechnen(uuid, int, date) from public, anon, authenticated;
 grant execute on function public.pvgis_setzen(uuid, numeric[]), public.pvgis_loeschen(uuid),
   public.pvgis_vergleich(uuid, int) to authenticated;
+-- Wartung: Die Funktionen prüfen die Rechte selbst; die Hilfsfunktionen sind für niemanden freigegeben.
+revoke execute on function public.wartung_faellig_am(date, int), public.wartung_status(date, date, int), public.wartung_heute(),
+  public.wartung_text_ok(text), public.wartung_liste(uuid), public.wartung_setzen(uuid, uuid, text, int, date, boolean),
+  public.wartung_loeschen(uuid), public.wartung_erledigt(uuid, date, text), public.wartung_verlauf(uuid), public.wartung_faellig(int)
+  from public, anon, authenticated;
+grant execute on function public.wartung_liste(uuid), public.wartung_setzen(uuid, uuid, text, int, date, boolean),
+  public.wartung_loeschen(uuid), public.wartung_erledigt(uuid, date, text), public.wartung_verlauf(uuid), public.wartung_faellig(int)
+  to authenticated;
 
 -- ---------------------------------------------------------------- Anlagedoku: Storage-Bucket und Regeln
 -- Privater Bucket; Grenze und Typen setzt Supabase Storage beim Hochladen durch. Jedes Einspielen setzt
