@@ -25,11 +25,24 @@ Jeder Lauf legt einen frischen Wegwerf-Cluster unter `/tmp/smpg.XXXXXX` an (nur 
 |---|---|---|
 | Neue Datenbank | `stub.sql`, `schema.sql` (zweimal), `hilfen.sql`, `test_stufe1.sql`, `test_stufe3.sql`, `test_dokumente.sql`, `dokumente_nach.sql` | Zugriffsregeln der Stufen 1 und 3 und der Anlagedoku; `schema.sql` ist wiederholt ausführbar und setzt einen verstellten Bucket zurück |
 | Bestehende Datenbank | `schema_stufe1.sql`, `upgrade_vor.sql`, `schema.sql`, `upgrade_nach.sql`, `test_stufe3.sql`, `test_dokumente.sql` | Einspielen über den Stand der Stufe 1: Bestand bleibt, Fernwartung ist aus, alter Pi meldet weiter |
-| Eingespielte Datenbank | `schema_stufe3.sql`, `upgrade_vor.sql`, `schema.sql` (zweimal), `upgrade_nach.sql`, `dokumente_nach.sql`, `test_stufe3.sql`, `test_dokumente.sql` | Einspielen über den Stand, der im Supabase-Projekt liegt (Stufe 3): Bestand bleibt, Anlagedoku kommt dazu |
+| Eingespielte Datenbank (Stufe 3) | `schema_stufe3.sql`, `upgrade_vor.sql`, `schema.sql` (zweimal), `upgrade_nach.sql`, `dokumente_nach.sql`, `test_stufe3.sql`, `test_dokumente.sql`, `test_pakete.sql` | Einspielen über den früher eingespielten Stand (Stufe 3): Bestand bleibt, Anlagedoku kommt dazu |
+| Eingespielte Datenbank (Anlagedoku) | `schema_anlagedoku.sql`, `upgrade_vor.sql`, `schema.sql` (zweimal), `upgrade_nach.sql`, `dokumente_nach.sql`, `test_stufe3.sql`, `test_dokumente.sql`, `test_pakete.sql` | Einspielen über den Stand, der heute im Supabase-Projekt liegt (Anlagedoku, 14.11.2026): Bestand bleibt |
 | Pi gegen die Attrappe | `fake_supabase.py`, `pi_ablauf.py` | echter Pi-Code: Befehle abholen, ausführen, quittieren, Konfiguration maskiert hochladen; neuer Pi an alter Datenbank |
 | Browser (`--browser`) | `browser.js` | Zwei-Faktor einrichten und bestätigen, Konfiguration laden und senden, Update, Anlagedoku (hochladen, Vorschau, herunterladen, Sichtbarkeit, löschen, Ablehnungen), Kunde und fremdes Konto, verspätete Antworten, Abmelden; dazu Überlaufen, Bedienelemente unter 44 px, Skriptfehler, CSP-Verstösse, unerwartete Fehlantworten |
 
-`schema_stufe1.sql` ist der eingefrorene Stand vor Stufe 3, `schema_stufe3.sql` der im Supabase-Projekt eingespielte Stand (Commit 5ad3238); beide werden nicht geändert. Die SQL-Tests melden jede bestandene Prüfung als `ok - …`; die Hilfen dazu (`t.als`, `t.gleich`, `t.scheitert`) stehen in `hilfen.sql`.
+`schema_stufe1.sql` ist der eingefrorene Stand vor Stufe 3, `schema_stufe3.sql` der früher eingespielte Stand der Stufe 3 (Commit 5ad3238), `schema_anlagedoku.sql` der seit 14.11.2026 im Supabase-Projekt eingespielte Stand (Commit 6f1e3ea, laut Hauptagent so eingespielt); alle drei werden nicht geändert. Die SQL-Tests melden jede bestandene Prüfung als `ok - …`; die Hilfen dazu (`t.als`, `t.gleich`, `t.scheitert`) stehen in `hilfen.sql`.
+
+## Beispielmeldungen der Pis
+
+`nutzlast_*.json` sind Meldungen (`p_daten` von `pi_melden`), wie ausgelieferte Pi-Versionen sie schicken. Erzeugt am 08.12.2026 mit dem Pi-Code des jeweiligen Stands (`Portal(cfg).nutzlast(state)`, Demo-Anlage mit 10 kWp, simulierter 15.06.2026 von 00:00 bis 12:30, Zeitzone Europe/Zurich):
+
+| Datei | Pi-Code | Inhalt |
+|---|---|---|
+| `nutzlast_1_5_0.json` | Commit 29a6586 (erste 1.5.0) | ohne `fernwartung`, mit Batterie und Demo-Wallbox |
+| `nutzlast_1_6_0.json` | `origin/stabil`, Commit 6f1e3ea (1.6.0) | mit `fernwartung`, Batterie und Demo-Wallbox |
+| `nutzlast_1_6_0_geraete.json` | wie 1.6.0, aber Momentwert von Hand gebaut | ohne Batterie; zwei Wallboxen (eine ohne Daten) und ein weiterer Verbraucher in der Form, die `AnlagenQuelle.read()` liefert. Namen und Werte sind erfunden, die Feldnamen stammen aus `sources.py` |
+
+`status` ist darin «fehler», weil der Messwert in der Vergangenheit liegt (so rechnet der Pi-Code). Die Dateien nicht von Hand ändern; bei einer neuen Pi-Version eine weitere Datei dazulegen.
 
 ## Was die Attrappe nachbildet und was nicht
 

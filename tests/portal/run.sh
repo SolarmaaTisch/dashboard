@@ -159,6 +159,19 @@ schritt "Stufe 3: Fernwartung" sqldatei upgrade3 "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei upgrade3 "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade3 "$HIER/test_pakete.sql"
 
+# ---------------------------------------------------------------- 2c. Upgrade vom eingespielten Stand (Anlagedoku)
+echo "==> Eingespielte Datenbank (Anlagedoku) hochziehen"
+createdb upgrade4
+schritt "Stand Anlagedoku mit Bestand" bash -c "$(declare -f sqldatei); sqldatei upgrade4 '$HIER/stub.sql' && sqldatei upgrade4 '$HIER/schema_anlagedoku.sql' && sqldatei upgrade4 '$HIER/upgrade_vor.sql'"
+schritt "schema.sql darüber einspielen" sqldatei upgrade4 "$SCHEMA"
+schritt "schema.sql ein zweites Mal" sqldatei upgrade4 "$SCHEMA"
+schritt "Testhilfen" sqldatei upgrade4 "$HIER/hilfen.sql"
+schritt "Bestand erhalten" sqldatei upgrade4 "$HIER/upgrade_nach.sql"
+schritt "Anlagedoku: Bucket und Regeln vorhanden" sqldatei upgrade4 "$HIER/dokumente_nach.sql"
+schritt "Stufe 3: Fernwartung" sqldatei upgrade4 "$HIER/test_stufe3.sql"
+schritt "Anlagedoku" sqldatei upgrade4 "$HIER/test_dokumente.sql"
+schritt "Update-Pakete" sqldatei upgrade4 "$HIER/test_pakete.sql"
+
 # ---------------------------------------------------------------- 3. Pi gegen neue und alte Datenbank
 if [[ -f "$HIER/pi_ablauf.py" ]]; then
   echo "==> Pi gegen die Attrappe"

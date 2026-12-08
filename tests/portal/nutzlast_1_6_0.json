@@ -1,0 +1,43 @@
+{
+ "version": "1.6.0",
+ "status": "fehler",
+ "stoerung": false,
+ "live": {
+  "ts": 1781519400.0,
+  "pv_w": 5018.2,
+  "grid_w": 0.0,
+  "load_w": 5536.3,
+  "battery_w": 518.0,
+  "soc": 93.8,
+  "pv_wh_total": 23540.9,
+  "import_wh_total": 0.0,
+  "export_wh_total": 5798.7,
+  "soc_geschaetzt": false,
+  "pv_gemessen": true,
+  "grid_alter_s": 0.0,
+  "verbraucher": [
+   {
+    "name": "Wallbox (Demo)",
+    "art": "wallbox",
+    "w": 3700.0,
+    "status": "lädt",
+    "laedt": true
+   }
+  ]
+ },
+ "heute": {
+  "day": "2026-06-15",
+  "pv_wh": 23540.9,
+  "load_wh": 12363.1,
+  "import_wh": 0.0,
+  "export_wh": 5798.7,
+  "charge_wh": 7482.5,
+  "discharge_wh": 2103.4,
+  "ev_wh": 5580.8,
+  "eigenverbrauch_pct": 75.36755179283715,
+  "autarkie_pct": 100.0
+ },
+ "abregelung": null,
+ "alarme": [],
+ "fernwartung": false
+}
