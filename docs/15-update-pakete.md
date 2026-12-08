@@ -4,7 +4,7 @@ Seit Version 1.7.0 installieren die Pis Updates nur noch als von Solarmaa signie
 
 Diese Anleitung ist für Tin und die zweite Vertrauensperson. Alles läuft unter Windows in PowerShell mit den Skripten im Ordner `werkzeuge/`; installiert wird nichts.
 
-**Die Skripte holen:** Auf GitHub angemeldet das Repository öffnen → grüner Knopf «Code» → «Download ZIP». Die ZIP-Datei entpacken; darin liegt der Ordner `werkzeuge` mit `schluessel-erzeugen.ps1` und `paket-signieren.ps1`. Das geht auch, wenn das Repository privat ist. In PowerShell in diesen Ordner wechseln (`cd $HOME\Downloads\solarmaa-mail-api-<branch>\werkzeuge`).
+**Die Skripte holen:** Auf GitHub angemeldet das Repository öffnen → grüner Knopf «Code» → «Download ZIP». Die ZIP-Datei entpacken; darin liegt der Ordner `werkzeuge` mit `schluessel-erzeugen.ps1` und `paket-signieren.ps1`. Das geht auch, wenn das Repository privat ist. In PowerShell in diesen Ordner wechseln (`cd $HOME\Downloads\dashboard-<branch>\werkzeuge`).
 
 ## Begriffe
 
@@ -49,12 +49,12 @@ Verglichen wird Zeichen für Zeichen, mindestens die ersten und letzten zehn Zei
 ## Ein Update freigeben
 
 1. **Stand festlegen.** Auf GitHub den geprüften Commit heraussuchen (bei Kundenanlagen: der geprüfte Stand auf `stabil`) und die Commit-Nummer mit dem vergleichen, was geprüft wurde.
-2. **Archiv laden.** Auf GitHub angemeldet `https://github.com/SolarmaaTisch/solarmaa-mail-api/archive/<COMMIT>.tar.gz` herunterladen. Nicht entpacken.
+2. **Archiv laden.** Auf GitHub angemeldet `https://github.com/SolarmaaTisch/dashboard/archive/<COMMIT>.tar.gz` herunterladen (Datei `dashboard-<COMMIT>.tar.gz`). Nicht entpacken.
 3. **Signieren.**
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\paket-signieren.ps1
    ```
-   Ohne Angaben nimmt das Skript das neueste `solarmaa-mail-api-*.tar.gz` im Ordner «Downloads» (es fragt nach) und die Schlüsseldatei `.ssh\solarmaa-update-<Name>`, und es fragt nach dem Kanal. Es zeigt Version, Commit, Kanal, Grösse, Prüfsumme und die Fingerabdrücke der Schlüssel in diesem Stand. Commit und Fingerabdrücke vergleichen und mit `ja` bestätigen, dann PIN und berühren. Es prüft die Unterschrift gleich selbst gegen die Schlüssel im Archiv. **Ergebnis: Ordner `freigabe-<kanal>-<version>` auf dem Desktop** mit `solarmaa-dash-<version>.tar.gz`, `freigabe.txt` und `schnellstart.sh`.
+   Ohne Angaben nimmt das Skript das neueste `dashboard-*.tar.gz` (auch noch `solarmaa-mail-api-*.tar.gz`, der frühere Name) im Ordner «Downloads» (es fragt nach) und die Schlüsseldatei `.ssh\solarmaa-update-<Name>`, und es fragt nach dem Kanal. Es zeigt Version, Commit, Kanal, Grösse, Prüfsumme und die Fingerabdrücke der Schlüssel in diesem Stand. Commit und Fingerabdrücke vergleichen und mit `ja` bestätigen, dann PIN und berühren. Es prüft die Unterschrift gleich selbst gegen die Schlüssel im Archiv. **Ergebnis: Ordner `freigabe-<kanal>-<version>` auf dem Desktop** mit `solarmaa-dash-<version>.tar.gz`, `freigabe.txt` und `schnellstart.sh`.
 4. **Hochladen.** Supabase-Dashboard → Storage → Bucket `pi-pakete` → Ordner des Kanals (`test` bzw. `stabil`):
    1. **zuerst** `solarmaa-dash-<version>.tar.gz` hochladen,
    2. dann die alte `freigabe.txt` löschen (Rechtsklick → Delete) und die neue `freigabe.txt` hochladen.

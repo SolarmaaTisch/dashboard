@@ -1,10 +1,11 @@
 ﻿# Solarmaa: Update-Paket für die Pis freigeben (signieren). Installiert nichts.
 #
 #   1. Auf GitHub angemeldet den freigegebenen Stand als .tar.gz herunterladen:
-#      https://github.com/SolarmaaTisch/solarmaa-mail-api/archive/<COMMIT>.tar.gz
+#      https://github.com/SolarmaaTisch/dashboard/archive/<COMMIT>.tar.gz
 #      (den Commit vorher mit dem geprüften Stand vergleichen)
 #   2. powershell -ExecutionPolicy Bypass -File .\paket-signieren.ps1
-#      Ohne Angaben nimmt das Skript das neueste solarmaa-mail-api-*.tar.gz im Ordner «Downloads» und die
+#      Ohne Angaben nimmt das Skript das neueste dashboard-*.tar.gz (früherer Name: solarmaa-mail-api-*.tar.gz)
+#      im Ordner «Downloads» und die
 #      einzige Datei .ssh\solarmaa-update-* und fragt nach dem Kanal. Sonst: -Archiv <Datei> -Kanal test
 #      -Schluessel <Datei>. Ergebnis: Ordner «freigabe-<kanal>-<version>» auf dem Desktop.
 #   3. Im Supabase-Dashboard (Storage, Bucket pi-pakete) in den Ordner des Kanals hochladen:
@@ -52,9 +53,12 @@ function OpenSSH-Pruefen {
 OpenSSH-Pruefen
 if (-not $Archiv) {
   $downloads = Join-Path $HOME "Downloads"
-  $neueste = Get-ChildItem -Path $downloads -Filter "solarmaa-mail-api-*.tar.gz" -ErrorAction SilentlyContinue |
+  # GitHub benennt das Archiv nach dem Repository: dashboard-<COMMIT>.tar.gz (vor der Umbenennung
+  # solarmaa-mail-api-<COMMIT>.tar.gz). Der Ordner im Archiv wird beim Lesen nicht nach dem Namen geprüft.
+  $neueste = Get-ChildItem -Path $downloads -Filter "*.tar.gz" -ErrorAction SilentlyContinue |
+             Where-Object { $_.Name -like "dashboard-*.tar.gz" -or $_.Name -like "solarmaa-mail-api-*.tar.gz" } |
              Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  if (-not $neueste) { Abbruch "Im Ordner $downloads liegt kein solarmaa-mail-api-*.tar.gz. Archiv von GitHub laden oder -Archiv angeben." }
+  if (-not $neueste) { Abbruch "Im Ordner $downloads liegt kein dashboard-*.tar.gz. Archiv von GitHub laden oder -Archiv angeben." }
   $Archiv = $neueste.FullName
   if ((Read-Host "Archiv: $Archiv (geladen $($neueste.LastWriteTime)). Dieses nehmen? «ja»") -ne "ja") { Abbruch "Nichts signiert." }
 }

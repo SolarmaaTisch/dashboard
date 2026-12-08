@@ -78,7 +78,7 @@ def manifest_bytes(m: dict) -> bytes:
     return (json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-def paket_bauen(version="1.8.0", commit=COMMIT, extra=(), praefix="solarmaa-mail-api-x", ohne=()) -> bytes:
+def paket_bauen(version="1.8.0", commit=COMMIT, extra=(), praefix="dashboard-x", ohne=()) -> bytes:
     """Ein tar.gz wie das GitHub-Archiv: ein Hauptordner, Commit im pax-Kopf, darunter pi/, app/, tests/, docs/."""
     puffer = io.BytesIO()
     with tarfile.open(fileobj=puffer, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tar:
