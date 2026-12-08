@@ -95,12 +95,20 @@
     return '<span class="pill ok">online</span>';
   }
 
-  // Fällige Wartungen pro Anlage (nur Solarmaa). Fehlt die Funktion (alte Datenbank) oder scheitert sie, fehlen
-  // nur die Pillen; die Liste lädt trotzdem.
-  const wtFaellig = () => rpc("wartung_faellig", { p_tage_voraus: 30 }).catch((e) => { if (e.status === 401 || e.veraltet) throw e; return null; });
+  // Fällige Wartungen pro Anlage (nur Solarmaa). Fehlt die Funktion (404, alte Datenbank), fehlen nur die Pillen.
+  // Jeder andere Fehler wird als { fehler: true } gemeldet: Die Liste lädt trotzdem, zeigt aber, dass der
+  // Wartungsstand fehlt (sonst sähe es aus, als wäre nichts fällig).
+  const wtFaellig = () => rpc("wartung_faellig", { p_tage_voraus: 30 }).catch((e) => {
+    if (e.status === 401 || e.veraltet) throw e;
+    return e.status === 404 ? null : { fehler: true };
+  });
   const wtZahl = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
-  // n: fällige Arbeiten (überfällig, bald fällig, ohne Datum), ueb: davon überfällig
-  const wtPille = (n, ueb) => (n ? `<span class="pill wt-pille ${ueb ? "bad" : "warn"}">${n === 1 ? "1 Wartung" : `${nf0.format(n)} Wartungen`} ${ueb === n ? "überfällig" : `fällig${ueb ? `, davon ${nf0.format(ueb)} überfällig` : ""}`}</span>` : "");
+  // f: { ueb, bald, ohne } – fällig (überfällig oder bald) als orange bzw. rote Pille, ohne Datum als eigene graue Pille
+  const wtPillen = (f) => {
+    const n = f.ueb + f.bald;
+    return (n ? `<span class="pill wt-pille ${f.ueb ? "bad" : "warn"}">${n === 1 ? "1 Wartung" : `${nf0.format(n)} Wartungen`} ${f.ueb === n ? "überfällig" : `fällig${f.ueb ? `, davon ${nf0.format(f.ueb)} überfällig` : ""}`}</span>` : "")
+      + (f.ohne ? `<span class="pill wt-pille off">${nf0.format(f.ohne)} ohne Datum</span>` : "");
+  };
   async function loadList() {
     const m = marke, [neu, wf] = await Promise.all([get(`anlagen?select=${COLS}&order=name`), admin ? wtFaellig() : null]);
     if (m !== marke) return;
@@ -108,15 +116,17 @@
     $("listErr").hidden = true;
     const on = plants.filter(online), bad = on.filter((p) => p.stoerung || p.status === "fehler");
     const pv = on.reduce((a, p) => a + (p.live?.pv_w || 0), 0);
-    const fae = new Map((Array.isArray(wf) ? wf : []).filter((x) => x && plants.some((p) => p.id === x.anlage_id)).map((x) => [x.anlage_id, { n: wtZahl(x.anzahl), ueb: wtZahl(x.ueberfaellig) }]));
-    const wtN = [...fae.values()].reduce((a, x) => a + x.n, 0), wtU = [...fae.values()].reduce((a, x) => a + x.ueb, 0);
+    const fae = new Map((Array.isArray(wf) ? wf : []).filter((x) => x && plants.some((p) => p.id === x.anlage_id))
+      .map((x) => [x.anlage_id, { ueb: wtZahl(x.ueberfaellig), bald: wtZahl(x.bald), ohne: wtZahl(x.ohne_datum) }]));
+    const summe = (k) => [...fae.values()].reduce((a, x) => a + x[k], 0);
+    const wtSumme = wf && wf.fehler ? '<span class="pill wt-pille warn">Wartungsstand konnte nicht geladen werden</span>' : wtPillen({ ueb: summe("ueb"), bald: summe("bald"), ohne: summe("ohne") });
     $("summary").innerHTML = (plants.length > 1 ? `<span class="pill">${plants.length} Anlagen</span><span class="pill ok">${on.length} online</span>${plants.length - on.length ? `<span class="pill off">${plants.length - on.length} offline</span>` : ""}${bad.length ? `<span class="pill bad">${bad.length} mit Störung</span>` : ""}<span class="pill">Produktion jetzt ${fmtW(pv)}</span>` : "")
-      + wtPille(wtN, wtU);
+      + wtSumme;
     $("empty").hidden = plants.length > 0 || admin;
     $("plants").innerHTML = plants.map((p) => `<button class="plant" data-id="${esc(p.id)}">
         <span class="p-top"><span><span class="p-name">${esc(p.name)}</span><br><span class="muted small">${esc(p.ort)}${p.kwp ? ` · ${nf1.format(p.kwp)} kWp` : ""}</span></span>${statePill(p)}</span>
-        <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>${fae.get(p.id)?.n ? `
-        <span class="p-wt">${wtPille(fae.get(p.id).n, fae.get(p.id).ueb)}</span>` : ""}
+        <span class="p-val"><span class="pv"><b>${online(p) ? fmtW(p.live?.pv_w) : "–"}</b><span>Produktion</span></span><span><b>${kwh(p.heute?.pv_wh)}</b><span>kWh heute</span></span></span>${fae.get(p.id) && wtPillen(fae.get(p.id)) ? `
+        <span class="p-wt">${wtPillen(fae.get(p.id))}</span>` : ""}
       </button>`).join("");
     $("plants").querySelectorAll(".plant").forEach((b) => b.addEventListener("click", () => openPlant(b.dataset.id)));
     if (admin && listMfaMarke !== m) listeMfa().catch((e) => fehlerBei(m, "listMfaErr", e));     // einmal pro Ansicht, nicht bei jedem Auffrischen
@@ -1086,6 +1096,13 @@
   const wt = { id: null, nr: 0, vnr: 0, liste: [], heute: null, sel: null, modus: null };
   const wtId = () => (wt.id && wt.id === anlage && anlage === current ? wt.id : null);
   const wtMsg = (text) => { $("wtMsg").textContent = text; $("wtMsg").hidden = !text; };
+  // Erfolgsmeldung (oben in der Karte) nach dem Neuladen der Liste in den Sichtbereich holen (Handy: das Formular
+  // war weiter unten, nach dem Schliessen stünde man sonst irgendwo in der Liste)
+  function wtMeldungZeigen(m, id) {
+    if (m !== marke || wtId() !== id || $("wtMsg").hidden) return;
+    const ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    $("wtMsg").scrollIntoView({ block: "nearest", behavior: ruhig ? "auto" : "smooth" });
+  }
   const wtHinweis = (text) => { $("wtHinweis").textContent = text; $("wtHinweis").hidden = !text; };
   const istTag = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
   const tagText = (d) => (istTag(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : "");
@@ -1138,7 +1155,11 @@
     // Kunden ohne sichtbare Arbeiten: keine Karte (ausser eine Fehlermeldung steht darin)
     $("pWartung").hidden = !admin && !wt.liste.length && $("wtErr").hidden;
     $("wtNeu").hidden = !kann;
-    wtHinweis(admin && !kann ? "Erfassen, «Erledigt», Ändern und Verlauf erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»)." : "");
+    const verborgen = admin && !kann && d.intern_verborgen === true;
+    const offen = wt.liste.some((a) => a.status === "ueberfaellig" || a.status === "bald");
+    wtHinweis(admin ? (kann ? "" : "Erfassen, «Erledigt», Bearbeiten und Verlauf erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»)."
+      + (verborgen ? " Weitere interne Arbeiten nach der Zwei-Faktor-Bestätigung sichtbar." : ""))
+      : offen ? "Solarmaa plant diese Arbeiten und meldet sich für einen Termin." : "");
     // Name kommt aus der Datenbank: nur über esc() ins Dokument; Status nur als feste Texte
     $("wtListe").innerHTML = wt.liste.map((a) => {
       const [cls, text] = WT_STATUS[a.status] || ["off", "unbekannt"], n = Number(a.intervall_monate) || 0;
@@ -1146,7 +1167,7 @@
       const knopf = (aktion, beschriftung) => `<button class="btn ghost" type="button" data-aktion="${aktion}" data-id="${esc(a.id)}" data-anlage="${esc(id)}">${beschriftung}</button>`;
       return `<li><span class="wt"><b>${esc(a.name)}</b><span class="pill ${cls}">${text}</span>${admin && a.sichtbar_kunde === false ? '<span class="pill off">nur Solarmaa</span>' : ""}<br><span class="muted small">${esc(info)}</span></span>`
         + (kann ? `<span class="row wt-knoepfe">${knopf("erledigt", "Erledigt")}${knopf("bearbeiten", "Bearbeiten")}${knopf("verlauf", "Verlauf")}</span>` : "") + "</li>";
-    }).join("") || (admin ? '<li class="muted">Noch keine Wartungsarbeiten erfasst</li>' : "");
+    }).join("") || (admin && !verborgen ? '<li class="muted">Noch keine Wartungsarbeiten erfasst</li>' : "");
     $("wtListe").querySelectorAll("button[data-aktion]").forEach((b) => b.addEventListener("click", () => {
       if (b.dataset.anlage !== id || wtId() !== id) return;      // Knopf gehört nicht (mehr) zur angezeigten Anlage
       const a = wt.liste.find((x) => x.id === b.dataset.id);
@@ -1215,7 +1236,7 @@
     if (!id || !admin || (modus !== "neu" && !sel)) return;          // Anlage noch nicht geladen: nichts senden
     const fehler = (text, feld) => { showErr("wtErr", new Error(text)); $(feld).focus(); };
     const name = $("wtName").value.trim(), iv = $("wtIntervall").value.trim(), letztes = $("wtLetztes").value;
-    if (!name || [...name].length > 80 || WT_ZEICHEN.test(name)) return fehler("Bitte einen Namen mit höchstens 80 Zeichen eingeben.", "wtName");
+    if (!name || [...name].length > 80 || WT_ZEICHEN.test(name)) return fehler("Bitte einen Namen mit 1 bis 80 Zeichen eingeben (ohne Steuerzeichen wie Zeilenumbrüche).", "wtName");
     if (!/^\d{1,3}$/.test(iv) || Number(iv) < 1 || Number(iv) > 120) return fehler("Intervall: bitte eine ganze Zahl von 1 bis 120 Monaten eingeben.", "wtIntervall");
     if (letztes && (!istTag(letztes) || letztes < "2000-01-01" || (wt.heute && letztes > wt.heute))) return fehler("Das Datum darf nicht in der Zukunft und nicht vor 2000 liegen.", "wtLetztes");
     $("wtSpeichern").disabled = true;
@@ -1224,6 +1245,7 @@
       if (m !== marke || wtId() !== id) return;
       wtFormenZu(); wtMsg(sel ? `«${name}» gespeichert.` : `«${name}» erfasst.`);
       await wtListe();
+      wtMeldungZeigen(m, id);
     } catch (e) { wtFehler(m, id, e); }
     finally { if (m === marke) $("wtSpeichern").disabled = false; }
   });
@@ -1243,6 +1265,7 @@
       if (m !== marke || wtId() !== id) return;
       wtFormenZu(); wtMsg(`«${a.name}» als erledigt eingetragen (${tagText(datum)}).`);
       await wtListe();
+      wtMeldungZeigen(m, id);
     } catch (e) { wtFehler(m, id, e); }
     finally { if (m === marke) $("wtErledigtOk").disabled = false; }
   });
@@ -1256,6 +1279,7 @@
       if (m !== marke || wtId() !== id) return;
       wtFormenZu(); wtMsg(`«${a.name}» gelöscht.`);
       await wtListe();
+      wtMeldungZeigen(m, id);
     } catch (e) { wtFehler(m, id, e); }
   });
 

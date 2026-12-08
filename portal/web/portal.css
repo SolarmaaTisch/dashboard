@@ -140,3 +140,4 @@ select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .wt-form .list li span { overflow-wrap: anywhere; }
 .plant .p-wt { display: flex; gap: 6px; flex-wrap: wrap; }
 .pill.wt-pille { white-space: normal; }
+.wt-msg { color: var(--ok); font-weight: 600; font-size: 0.9rem; scroll-margin: 16px; }

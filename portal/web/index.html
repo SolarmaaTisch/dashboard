@@ -155,6 +155,7 @@
     </div>
     <div class="card" id="pWartung" hidden>
       <h2>Wartung</h2>
+      <p class="wt-msg" id="wtMsg" role="status" hidden></p>
       <p class="muted small" id="wtHinweis" hidden></p>
       <ul class="list" id="wtListe"></ul>
       <form class="wt-form" id="fWtErledigt" tabindex="-1" hidden novalidate>
@@ -178,8 +179,7 @@
         <div class="row mt"><button class="btn primary" type="submit" id="wtSpeichern">Speichern</button><button class="btn ghost" type="button" id="wtFormZu">Abbrechen</button><button class="btn ghost" type="button" id="wtLoeschen" hidden>Löschen</button></div>
       </form>
       <div class="row mt"><button class="btn ghost" type="button" id="wtNeu" hidden>Neue Arbeit</button></div>
-      <p class="muted small">Fällig am = zuletzt erledigt + Intervall. «Bald fällig»: in den nächsten 30 Tagen.</p>
-      <p class="muted small" id="wtMsg" role="status" hidden></p>
+      <p class="muted small">Fällig am: letzte Ausführung plus Intervall. «Bald fällig»: in den nächsten 30 Tagen.</p>
       <p class="err" id="wtErr" role="alert" hidden></p>
     </div>
     <div class="card" id="pDoku" hidden>
