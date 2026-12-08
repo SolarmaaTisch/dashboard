@@ -131,12 +131,14 @@ schritt "Stufe 3: Fernwartung" sqldatei neu "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei neu "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei neu "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei neu "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS)" sqldatei neu "$HIER/test_pvgis.sql"
 schritt "Bucket wie im Dashboard verstellen (öffentlich, ohne Grenzen)" psql -X -q -v ON_ERROR_STOP=1 -d neu -c "update storage.buckets set public = true, file_size_limit = null, allowed_mime_types = null where id = 'anlagedoku'"
 schritt "Bucket pi-pakete verstellen (privat, andere Grenzen)" psql -X -q -v ON_ERROR_STOP=1 -d neu -c "update storage.buckets set public = false, file_size_limit = 1, allowed_mime_types = array['text/plain'] where id = 'pi-pakete'"
 schritt "schema.sql nach den Tests nochmals" sqldatei neu "$SCHEMA"
 schritt "Anlagedoku: Bucket wieder privat, Regeln vollständig" sqldatei neu "$HIER/dokumente_nach.sql"
 schritt "Update-Pakete: Bucket wieder öffentlich, Regeln vollständig" sqldatei neu "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal (zweiter Lauf)" sqldatei neu "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS) (zweiter Lauf)" sqldatei neu "$HIER/test_pvgis.sql"
 
 # ---------------------------------------------------------------- 2. Upgrade von Stufe 1
 echo "==> Bestehende Datenbank (Stufe 1) hochziehen"
@@ -149,6 +151,7 @@ schritt "Stufe 3: Fernwartung" sqldatei upgrade "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei upgrade "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei upgrade "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS)" sqldatei upgrade "$HIER/test_pvgis.sql"
 
 # ---------------------------------------------------------------- 2b. Upgrade vom eingespielten Stand (Stufe 3)
 echo "==> Eingespielte Datenbank (Stufe 3) hochziehen"
@@ -163,6 +166,7 @@ schritt "Stufe 3: Fernwartung" sqldatei upgrade3 "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei upgrade3 "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade3 "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei upgrade3 "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS)" sqldatei upgrade3 "$HIER/test_pvgis.sql"
 
 # ---------------------------------------------------------------- 2c. Upgrade vom eingespielten Stand (Anlagedoku)
 echo "==> Eingespielte Datenbank (Anlagedoku) hochziehen"
@@ -177,6 +181,7 @@ schritt "Stufe 3: Fernwartung" sqldatei upgrade4 "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei upgrade4 "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade4 "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei upgrade4 "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS)" sqldatei upgrade4 "$HIER/test_pvgis.sql"
 
 # ---------------------------------------------------------------- 2d. Upgrade vom eingespielten Stand (Stufe 4, Teil 1)
 echo "==> Eingespielte Datenbank (Stufe 4, Teil 1) hochziehen"
@@ -191,6 +196,7 @@ schritt "Stufe 3: Fernwartung" sqldatei upgrade5 "$HIER/test_stufe3.sql"
 schritt "Anlagedoku" sqldatei upgrade5 "$HIER/test_dokumente.sql"
 schritt "Update-Pakete" sqldatei upgrade5 "$HIER/test_pakete.sql"
 schritt "Stufe 4: Geräte im Portal" sqldatei upgrade5 "$HIER/test_geraete.sql"
+schritt "Stufe 4: Ertrag gegen Planung (PVGIS)" sqldatei upgrade5 "$HIER/test_pvgis.sql"
 
 # ---------------------------------------------------------------- 3. Pi gegen neue und alte Datenbank
 if [[ -f "$HIER/pi_ablauf.py" ]]; then
