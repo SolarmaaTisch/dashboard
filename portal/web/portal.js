@@ -830,11 +830,17 @@
   const MON_KURZ = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
   const PV_MAX = 10000000;                                 // wie in der Datenbank: 10 GWh pro Monat
   const nfAbw = new Intl.NumberFormat(L, { maximumFractionDigits: 0, signDisplay: "exceptZero" });
-  const pv = { id: null, nr: 0, d: null, zeilen: null };
+  const nfEin = new Intl.NumberFormat(L, { maximumFractionDigits: 3 });   // Formular und Rückfrage: volle Genauigkeit
+  const PV_GRENZE = -15, PV_AB_TAG = 10;                   // auffällig unter -15 % (gerundet); laufender Monat ab dem 10.
+  // pv.ein: im Formular angezeigte Werte (Text und Zahl), pv.frage: Werte, für die die Rückfrage gestellt wurde
+  const pv = { id: null, nr: 0, d: null, zeilen: null, ein: [], frage: null };
   const pvId = () => (pv.id && pv.id === anlage && anlage === current ? pv.id : null);
   const pvMsg = (text) => { $("pvMsg").textContent = text; $("pvMsg").hidden = !text; };
   const pvHinweis = (text) => { $("pvHinweis").textContent = text; $("pvHinweis").hidden = !text; };
   const pvKwh = (v) => (v == null ? "–" : (Math.abs(v) < 100 ? nf1 : nf0).format(v));
+  // Abweichung in ganzen Prozent, halbe weg von null wie die Anzeige. Bewertet wird dieser gerundete Wert:
+  // So steht bei «-15 %» nie «mehr als 15 % unter der Erwartung».
+  const abwRunden = (a) => Math.sign(a) * Math.round(Math.abs(a)) || 0;
   const abwText = (a) => `${nfAbw.format(a)} %`;
   function pvTabelleLeeren() {
     pv.d = null; pv.zeilen = null;
@@ -847,6 +853,7 @@
     pvTabelleLeeren();
     $("pvJahr").textContent = "";
     for (let i = 1; i <= 12; i++) $(`pvM${i}`).value = "";
+    pv.ein = []; pvFrageReset();
     ["pvMsg", "pvErr", "pvHinweis"].forEach((id) => { $(id).textContent = ""; $(id).hidden = true; });
     $("pPvgis").hidden = true; $("fPvgis").hidden = true; $("pvLoeschen").hidden = true; $("pvSpeichern").disabled = false;
     sureReset("pvLoeschen");
@@ -882,20 +889,31 @@
     if (!d || !Array.isArray(d.monate) || d.monate.length !== 12) throw new Error("Unerwartete Antwort der Datenbank");
     pvZeigen(d, felder);
   }
-  // Ein Monat (bzw. «bisher»): art = offen (noch kein abgeschlossener Tag), vor (vor der Anbindung), luecke,
-  // ok oder auffaellig. erw ist die Erwartung, mit der verglichen wird (anteilig, wenn nicht der ganze Monat zählt).
-  function pvBewerten(erwMonat, ist, mitDaten, basis, gesamt) {
+  // Ein Monat: art = offen (noch kein abgeschlossener Tag), vor (vor der Anbindung), luecke (Daten an weniger als
+  // 90 % der Tage seit der Anbindung, nicht bewertet), frueh (laufender Monat vor dem 10.: Abweichung angezeigt, nie
+  // auffällig), ok oder auffaellig. Verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.
+  // Bei Lücken steht die Erwartung für die Tage seit der Anbindung bis gestern (zeigt, wie viel fehlt).
+  function pvBewerten(erwMonat, ist, mitDaten, basis, gesamt, frueh) {
     if (!basis) return { art: "vor", erw: erwMonat, ist: null };
-    const erw = erwMonat == null ? null : (erwMonat * basis) / gesamt;
-    const anteilig = basis < gesamt;
-    if (mitDaten < 0.9 * basis) return { art: "luecke", erw, ist, mitDaten, basis, anteilig };
-    const abw = erw > 0 ? (100 * ((ist || 0) - erw)) / erw : null;
-    return { art: abw != null && abw < -15 ? "auffaellig" : "ok", erw, ist: ist || 0, abw, mitDaten, basis, anteilig };
+    if (mitDaten < 0.9 * basis) return { art: "luecke", erw: erwMonat == null ? null : (erwMonat * basis) / gesamt, ist, mitDaten, basis };
+    const erw = erwMonat == null ? null : (erwMonat * mitDaten) / gesamt;
+    const abw = erw > 0 ? abwRunden((100 * ((ist || 0) - erw)) / erw) : null;
+    return { art: frueh ? "frueh" : abw != null && abw < PV_GRENZE ? "auffaellig" : "ok", erw, ist: ist || 0, abw, mitDaten, basis, anteilig: mitDaten < gesamt };
+  }
+  // Jahreszeile: nur bewertete Monate (ok, auffällig), Ist gegen die Summe ihrer anteiligen Erwartungen.
+  function pvJahrBewerten(zeilen) {
+    const b = zeilen.filter((z) => z.art === "ok" || z.art === "auffaellig");
+    if (!b.length) return null;
+    const s = (k) => b.reduce((a, z) => a + (z[k] || 0), 0);
+    const erw = b.some((z) => z.erw == null) ? null : s("erw"), ist = s("ist");
+    const abw = erw > 0 ? abwRunden((100 * (ist - erw)) / erw) : null;
+    return { art: abw != null && abw < PV_GRENZE ? "auffaellig" : "ok", erw, ist, abw, mitDaten: s("mitDaten"), basis: s("basis") };
   }
   function pvZeigen(d, felder) {
     pvTabelleLeeren();
     pv.d = d;
     const jahrHeute = Number(String(d.heute).slice(0, 4)) || new Date().getFullYear();
+    const monatHeute = Number(String(d.heute).slice(5, 7)), tagHeute = Number(String(d.heute).slice(8, 10));
     const jahrErst = d.erste_daten ? Number(String(d.erste_daten).slice(0, 4)) : jahrHeute;
     const bis = Math.max(jahrHeute, d.jahr), von = Math.max(Math.min(jahrErst, d.jahr), bis - 30);
     const sel = $("pvJahr");
@@ -907,34 +925,35 @@
     $("fPvgis").hidden = !kann; $("pvLoeschen").hidden = !kann || !hat;
     pvHinweis(admin ? [hat ? "" : "Für diese Anlage sind noch keine erwarteten Monatswerte eingetragen.",
       kann ? "" : "Eintragen und Ändern erst nach der Zwei-Faktor-Bestätigung (unten bei «Fernwartung»)."].filter(Boolean).join(" ") : "");
-    if (felder) d.monate.forEach((x, i) => { $(`pvM${i + 1}`).value = hat && x.erwartet_kwh != null ? String(x.erwartet_kwh).replace(".", ",") : ""; });
+    if (felder) {
+      pv.ein = d.monate.map((x) => (hat && x.erwartet_kwh != null ? { text: nfEin.format(Number(x.erwartet_kwh)), v: Number(x.erwartet_kwh) } : { text: "", v: null }));
+      pv.ein.forEach((e, i) => { $(`pvM${i + 1}`).value = e.text; });
+      pvFrageReset();
+    }
     if (!hat) return;
-    // pro Monat bewerten; «bisher» über alle Monate mit abgeschlossenen Tagen nach der Anbindung
-    const zeilen = d.monate.map((x) => {
+    const zeilen = d.monate.map((x, i) => {
       const erw = x.erwartet_kwh == null ? null : Number(x.erwartet_kwh), ist = x.ist_kwh == null ? null : Number(x.ist_kwh);
       if (!x.tage_im_monat) return { art: "offen", erw, ist: null };
-      return pvBewerten(erw, ist, x.tage_mit_daten, x.tage_seit_anbindung, x.tage_gesamt);
+      const frueh = d.jahr === jahrHeute && i + 1 === monatHeute && tagHeute < PV_AB_TAG;
+      return pvBewerten(erw, ist, x.tage_mit_daten, x.tage_seit_anbindung, x.tage_gesamt, frueh);
     });
-    const zaehlen = zeilen.filter((z) => z.art !== "offen" && z.art !== "vor");
-    const summe = zaehlen.length
-      ? pvBewerten(zaehlen.reduce((a, z) => a + (z.erw || 0), 0), zaehlen.reduce((a, z) => a + (z.ist || 0), 0),
-          zaehlen.reduce((a, z) => a + z.mitDaten, 0), zaehlen.reduce((a, z) => a + z.basis, 0), zaehlen.reduce((a, z) => a + z.basis, 0))
-      : null;
-    if (summe && zaehlen.some((z) => z.erw == null)) summe.erw = null;
-    // Nur Zahlen und feste Texte ins Dokument; die Zeile «bisher» hat keinen Stern (Summe über Monate)
+    const jahr = pvJahrBewerten(zeilen);
+    const jahrName = d.jahr === jahrHeute ? `${d.jahr} bis gestern` : String(d.jahr);
+    // Nur Zahlen und feste Texte ins Dokument; die Jahreszeile hat keinen Stern (Summe über Monate)
     const zeile = (name, z, istSumme) => {
-      const cls = [istSumme ? "summe" : "", z.art === "auffaellig" ? "auff" : z.art === "luecke" ? "luecke" : ""].filter(Boolean).join(" ");
+      const cls = [istSumme ? "summe" : "", z.art === "auffaellig" ? "auff" : z.art === "luecke" ? "luecke" : z.art === "frueh" ? "frueh" : ""].filter(Boolean).join(" ");
       const tr = cls ? `<tr class="${cls}">` : "<tr>";
       if (z.art === "vor") return `${tr}<td>${name}</td><td>${pvKwh(z.erw)}</td><td class="kd" colspan="3">keine Daten</td></tr>`;
       if (z.art === "offen") return `${tr}<td>${name}</td><td>${pvKwh(z.erw)}</td><td>–</td><td></td><td></td></tr>`;
       const abw = z.art === "luecke" ? "Lücken" : z.abw == null ? "–" : abwText(z.abw);
       return `${tr}<td>${name}${z.anteilig && !istSumme ? "*" : ""}</td><td>${pvKwh(z.erw)}</td><td>${pvKwh(z.ist)}</td><td class="abw">${abw}</td><td class="tage">${z.mitDaten}/${z.basis}</td></tr>`;
     };
+    const ohne = zeilen.some((z) => z.art !== "offen" && z.art !== "vor") ? "keine Bewertung" : "keine Daten";
     $("pvZeilen").innerHTML = zeilen.map((z, i) => zeile(esc(MON_KURZ[i]), z, false)).join("")
-      + (summe ? zeile("bisher", summe, true) : '<tr class="summe"><td>bisher</td><td>–</td><td class="kd" colspan="3">keine Daten</td></tr>');
+      + (jahr ? zeile(jahrName, jahr, true) : `<tr class="summe"><td>${jahrName}</td><td>–</td><td class="kd" colspan="3">${ohne}</td></tr>`);
     const auff = zeilen.map((z, i) => (z.art === "auffaellig" ? `${MONATE[i]} ${abwText(z.abw)}` : "")).filter(Boolean);
-    if (summe && summe.art === "auffaellig") auff.push(`bisher ${abwText(summe.abw)}`);
-    $("pvAuffaellig").textContent = auff.length ? `Auffällig (mehr als 15 % unter der Erwartung): ${auff.join(", ")}.` : "";
+    if (jahr && jahr.art === "auffaellig") auff.push(`${jahrName} ${abwText(jahr.abw)}`);
+    $("pvAuffaellig").textContent = auff.length ? `Auffällig (mehr als 15 % unter der Erwartung): ${auff.join(", ")}.${admin ? "" : " Solarmaa prüft das."}` : "";
     $("pvAuffaellig").hidden = !auff.length;
     $("pvVergleich").hidden = false;
     pv.zeilen = zeilen;
@@ -967,30 +986,57 @@
     pvTabelleLeeren();                                     // bis die Antwort da ist, nichts vom vorherigen Jahr zeigen
     pvVergleich(j, false).catch((e) => pvFehler(m, id, e));
   });
-  // Eingabe: Dezimalkomma oder -punkt, Tausender mit Apostroph oder Leerzeichen. «1.234» ist mehrdeutig und wird abgelehnt.
-  function pvZahl(text) {
-    const t = String(text).trim().replace(/[\s'’]/g, "");
-    if (/^\d+\.\d{3}$/.test(t)) return { fehler: "mehrdeutig" };
+  // Eingabe: Dezimalpunkt oder -komma, Tausender mit Apostroph oder Leerzeichen. «1.234» ohne Tausendertrennzeichen ist
+  // mehrdeutig und wird abgelehnt, ausser es ist der unveränderte, vom Portal angezeigte Wert (gespeichert).
+  function pvZahl(text, gespeichert) {
+    const roh = String(text).trim();
+    if (gespeichert && gespeichert.v != null && roh === gespeichert.text) return { v: gespeichert.v };
+    if (/^[-−]/.test(roh)) return { fehler: "negativ" };
+    const t = roh.replace(/[\s'’]/g, "");
+    if (/^\d+\.\d{3}$/.test(t) && !/[\s'’]/.test(roh)) return { fehler: "mehrdeutig" };
     const n = t.replace(",", ".");
     if (!/^\d+(\.\d+)?$/.test(n)) return { fehler: "keine Zahl" };
     const v = Number(n);
     return v <= PV_MAX ? { v } : { fehler: "zu gross" };
   }
+  // Rückfrage vor dem Speichern ungewöhnlicher Werte (unter 10 % oder über dem 10-Fachen des Durchschnitts)
+  function pvFrageReset() {
+    pv.frage = null;
+    $("pvFrage").textContent = ""; $("pvFrage").hidden = true; $("pvSpeichern").textContent = "Speichern";
+  }
+  $("fPvgis").addEventListener("input", () => { if (pv.frage) pvFrageReset(); });
   $("fPvgis").addEventListener("submit", async (ev) => {
     ev.preventDefault(); $("pvErr").hidden = true; pvMsg("");
     const id = pvId(), m = marke;
     if (!id || !admin) return;                             // Anlage noch nicht geladen: nichts senden
+    const leer = [...Array(12).keys()].find((i) => !$(`pvM${i + 1}`).value.trim());
+    if (leer != null) {
+      pvFrageReset();
+      showErr("pvErr", new Error("Bitte alle 12 Monate ausfüllen (0 ist erlaubt).")); $(`pvM${leer + 1}`).focus();
+      return;
+    }
     const werte = [];
     for (let i = 0; i < 12; i++) {
-      const r = pvZahl($(`pvM${i + 1}`).value);
+      const r = pvZahl($(`pvM${i + 1}`).value, pv.ein[i]);
       if (r.fehler) {
-        const text = r.fehler === "mehrdeutig" ? `${MONATE[i]}: «${$(`pvM${i + 1}`).value.trim()}» ist mehrdeutig. Tausender ohne Punkt schreiben (1234 oder 1'234), Dezimalstellen mit Komma.`
-          : r.fehler === "zu gross" ? `${MONATE[i]}: höchstens 10'000'000 kWh.` : `${MONATE[i]}: bitte eine Zahl in kWh eingeben, z. B. 1234,5.`;
+        const text = r.fehler === "negativ" ? `${MONATE[i]}: Der Wert darf nicht negativ sein.`
+          : r.fehler === "mehrdeutig" ? `${MONATE[i]}: «${$(`pvM${i + 1}`).value.trim()}» ist mehrdeutig. Für Tausender «1234» oder «1'234» schreiben, für Dezimalstellen ein Komma («1,234»).`
+          : r.fehler === "zu gross" ? `${MONATE[i]}: höchstens 10'000'000 kWh.` : `${MONATE[i]}: bitte eine Zahl in kWh eingeben, z. B. 1'234.5.`;
+        pvFrageReset();
         showErr("pvErr", new Error(text)); $(`pvM${i + 1}`).focus();
         return;
       }
       werte.push(r.v);
     }
+    const schnitt = werte.reduce((a, v) => a + v, 0) / 12, schluessel = `${id} ${werte.join(" ")}`;
+    const seltsam = schnitt > 0 ? werte.map((v, i) => (v < 0.1 * schnitt || v > 10 * schnitt ? `${MONATE[i]}: ${nfEin.format(v)} kWh` : "")).filter(Boolean) : [];
+    if (seltsam.length && pv.frage !== schluessel) {
+      pv.frage = schluessel;
+      $("pvFrage").textContent = `${seltsam.join(", ")} – wirklich so speichern? ${seltsam.length > 1 ? "Diese Werte weichen" : "Der Wert weicht"} stark vom Durchschnitt der 12 Monate ab.`;
+      $("pvFrage").hidden = false; $("pvSpeichern").textContent = "Ja, so speichern";
+      return;
+    }
+    pvFrageReset();
     $("pvSpeichern").disabled = true;
     try {
       await rpc("pvgis_setzen", { p_anlage: id, p_kwh: werte });

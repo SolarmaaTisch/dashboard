@@ -118,6 +118,11 @@ select:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .pv-tab tr.auff .abw { color: var(--red); font-weight: 700; }
 .pv-tab tr.luecke .abw, .pv-tab tr.luecke .tage { color: var(--warn); }
 .pv-tab tr.summe td { font-weight: 700; border-top: 2px solid var(--line); border-bottom: 0; }
+.pv-tab tr.summe td:first-child { white-space: normal; }
+.pv-tab tr.frueh .abw { color: var(--muted); }
+.pv-tab th .kurz { display: none; }
+@media (max-width: 360px) { .pv-tab th .lang { display: none; } .pv-tab th .kurz { display: inline; } }
+.pv-frage { color: var(--warn); font-weight: 600; font-size: 0.9rem; margin: 12px 0 0; }
 .pv-auff { color: var(--red); font-weight: 600; font-size: 0.9rem; }
 .pv-felder { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
 .pv-felder > div { min-width: 0; }

@@ -119,13 +119,16 @@
         <svg class="chart" id="chPvgis" role="img" aria-label="Ertrag gegen Planung pro Monat"></svg>
         <div class="tab-wrap">
           <table class="pv-tab">
-            <thead><tr><th scope="col">Monat</th><th scope="col">Erwartet kWh</th><th scope="col">Ist kWh</th><th scope="col">Abw.</th><th scope="col">Tage</th></tr></thead>
+            <thead><tr><th scope="col">Monat</th><th scope="col">Erwartet kWh</th><th scope="col">Ist kWh</th><th scope="col"><span class="lang">Abweichung</span><span class="kurz">Abw.</span></th><th scope="col">Tage mit Daten</th></tr></thead>
             <tbody id="pvZeilen"></tbody>
           </table>
         </div>
         <p class="pv-auff" id="pvAuffaellig" role="status" hidden></p>
         <p class="muted small">Ist = vom Pi gemessene Produktion. Abregelung bei negativen Preisen und Messausfälle senken den Wert.</p>
-        <p class="muted small">Erwartung aus der PVGIS-Planung von Solarmaa. «Auffällig»: mehr als 15 % unter der Erwartung, bei Daten an mindestens 90 % der Tage. «Lücken»: an weniger als 90 % der Tage Daten, nicht bewertet. * anteilig: laufender Monat bis gestern, Monat der Anbindung ab dem ersten Tag mit Daten.</p>
+        <p class="muted small">Erwartung aus der PVGIS-Planung von Solarmaa. «Auffällig»: mehr als 15 % unter der Erwartung.</p>
+        <p class="muted small">* Monat noch nicht vollständig: verglichen wird nur mit dem Teil der Erwartung, der auf die Tage mit Daten fällt.</p>
+        <p class="muted small">«Lücken»: An zu vielen Tagen fehlen Messdaten, darum keine Bewertung. Der laufende Monat wird erst ab dem 10. bewertet.</p>
+        <p class="muted small">Jahreszeile: nur die bewerteten Monate zusammengezählt (ohne Monate mit Lücken, ohne den laufenden Monat vor dem 10.).</p>
       </div>
       <p class="muted small" id="pvHinweis" hidden></p>
       <form id="fPvgis" hidden novalidate>
@@ -144,6 +147,7 @@
         <div><label for="pvM11">November</label><input id="pvM11" inputmode="decimal" autocomplete="off" maxlength="20"></div>
         <div><label for="pvM12">Dezember</label><input id="pvM12" inputmode="decimal" autocomplete="off" maxlength="20"></div>
         </div>
+        <p class="pv-frage" id="pvFrage" role="alert" hidden></p>
         <div class="row mt"><button class="btn primary" type="submit" id="pvSpeichern">Speichern</button><button class="btn ghost" type="button" id="pvLoeschen" hidden>Werte löschen</button></div>
       </form>
       <p class="muted small" id="pvMsg" role="status" hidden></p>
