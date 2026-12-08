@@ -15,6 +15,7 @@ flowchart LR
 
 - **Fernwartung (Stufe 3):** Solarmaa-Konten mit Zwei-Faktor-Anmeldung können pro Anlage ein Update auslösen und die Konfiguration ändern, sofern die Fernwartung auf dem Pi eingeschaltet ist. Siehe Kapitel «Fernwartung» unten.
 - **Update-Pakete (E9):** Öffentlicher Storage-Bucket `pi-pakete` für signierte Pakete der Pis. Hochladen nur über das Supabase-Dashboard; für angemeldete und nicht angemeldete Konten gibt es keine erlaubende Regel, dazu drei einschränkende (`pakete_schranke_hochladen`, `…_aendern`, `…_loeschen`). Noch nicht eingespielt. Am echten Projekt ungeprüft: ob das Hochladen im Dashboard trotz der einschränkenden Regeln geht (es nutzt die Dienstrolle) und wie lange die öffentliche Ablage eine ersetzte `freigabe.txt` zwischenspeichert. Ablauf: [15-update-pakete.md](15-update-pakete.md).
+- **Wartung (Stufe 4, Teil 3):** Pro Anlage Wartungsarbeiten mit Intervall, Fälligkeit und «erledigt»; Solarmaa sieht Fälliges schon in der Anlagenliste. Siehe Kapitel «Wartung» unten. Noch nicht ausgeliefert.
 - **Anlagedoku:** Pro Anlage Dokumente (PDF, Bilder) mit Sichtbarkeit pro Dokument. Siehe Kapitel «Anlagedoku» unten. Ausgeliefert am 14.11.2026: Datenbank, privater Bucket `anlagedoku` und 7 Regeln im Supabase-Projekt eingespielt und kontrolliert, Portal aus `stabil` veröffentlicht. Im echten Projekt geprüft (nur Datenbank): Hochladen ohne Reservierung wird abgewiesen, auch mit Zwei-Faktor. Hochladen, Abrufen und Löschen über die Storage-Schnittstelle sind erst mit dem ersten echten Dokument geprüft.
 
 Noch nicht gebaut: Hausansicht und Rechnungen im Portal, Alarm an Solarmaa bei ausbleibendem Pi (Stufe 2).
@@ -275,6 +276,45 @@ Solarmaa trägt pro Anlage 12 erwartete Monatswerte (kWh) aus der eigenen PVGIS-
 
 - Geprüft, nur lokal: Rechte, Prüfung der Werte (11/13 Werte, negativ, über 10 GWh, null, NaN, Text, zweidimensional) und Rechnung (Jahreswechsel, Februar im Schaltjahr, Monat mit Lücken, Jahr vor der Anbindung, laufender Monat, Tag in der Zukunft) in `tests/portal/test_pvgis.sql` auf neuer und allen hochgezogenen Datenbanken; Seite im Handy-Format (auch 320 px) mit Eingabe, Ablehnungen, Rückfrage bei ungewöhnlichen Werten, Anzeige, Rechnung mit nachgebildeten Antworten und festem «heute» (Grenze −15/−16 %, Lücken, anteilige Erwartung, laufender Monat am 5. und am 10., Anbindungsmonat mit 1, 4 und 9 Tagen, Testerbeispiel Juli ohne Daten), Jahreswechsel, Kunde ohne Formular, Rückfall, verspäteten Antworten und Abmelden während des Ladens (`browser.js`).
 - Nicht geprüft: das Einspielen am echten Projekt; wie PostgREST eine JSON-Liste in `numeric[]` umwandelt (nach Doku angenommen: Liste von Zahlen geht, Text scheitert mit 400; die Attrappe bildet das nach); ob die Tagessummen der Pis über Monate vollständig genug für eine Bewertung sind (Messausfälle erscheinen als «Lücken»).
+
+## Wartung (Stufe 4, Teil 3)
+
+> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md) und Tins Antworten vom 08.12.2026 (Kunde sieht Arbeiten ohne interne Bemerkung, pro Arbeit «nur Solarmaa» stellbar; 30 Tage Vorlauf; keine Standardintervalle; keine E-Mail). Kein Pi-Code. Nicht zu verwechseln mit der Seite «Wartung» auf dem Pi (Updates, Konfiguration).
+
+Pro Anlage erfasst Solarmaa Wartungsarbeiten mit Name, Intervall in Monaten und dem Datum, an dem sie zuletzt erledigt wurden. Das Portal zeigt, wann sie wieder fällig sind.
+
+- **Fällig am** = zuletzt erledigt + Intervall, gerechnet in der Datenbank (nie in der Seite). Gibt es den Tag im Zielmonat nicht, gilt der letzte Tag des Monats: 31.01. + 1 Monat = 28.02. (im Schaltjahr 29.02.), 29.02. + 12 Monate = 28.02.
+- **Status** (Pille in der Liste), «heute» in Europe/Zurich:
+  - «überfällig» (rot): fällig am liegt vor heute;
+  - «bald fällig» (orange): fällig heute oder in den nächsten 30 Tagen;
+  - «ok»: später;
+  - «ohne Datum» (grau): noch nie erledigt oder Datum unbekannt.
+- **Karte «Wartung»** in der Anlage: pro Arbeit Name, Pille, «zuletzt …», Intervall («jeden Monat», «alle 12 Monate») und «fällig am …». Reihenfolge: ohne Datum zuerst, dann nach Fälligkeit.
+- **Solarmaa mit Zwei-Faktor:** «Neue Arbeit» (Vorschläge «Anlagecheck» und «Reinigung» füllen nur den Namen; Intervall bewusst ohne Vorgabe), pro Arbeit «Erledigt», «Bearbeiten», «Verlauf».
+  - «Erledigt»: Datum vorbelegt mit heute, änderbar, nicht in der Zukunft; optionale Bemerkung (höchstens 500 Zeichen, nur für Solarmaa). Erst ein zweites Tippen auf «Wirklich eintragen: erledigt am …?» trägt ein; jede Änderung im Formular nimmt die Rückfrage zurück. Ein nachgetragenes älteres Datum steht im Verlauf, verschiebt «zuletzt» aber nicht nach hinten (es gilt das spätere Datum).
+  - «Bearbeiten»: Name, Intervall, «zuletzt erledigt am» (frei korrigierbar oder leer, nie in der Zukunft) und «Sichtbar für» («auch für Kunde» ist Standard, «nur Solarmaa»). «Löschen» (zweistufig) entfernt die Arbeit samt Verlauf.
+  - «Verlauf»: alle Einträge «erledigt» mit Datum und Bemerkung, neueste zuerst (höchstens 100); zweites Tippen klappt ihn zu.
+- **Solarmaa ohne Zwei-Faktor:** sieht alle Arbeiten (auch «nur Solarmaa»), aber keine Knöpfe und keinen Verlauf; ein Hinweis verweist auf die Zwei-Faktor-Bestätigung.
+- **Kunde:** sieht nur die Arbeiten seiner Anlage, die nicht auf «nur Solarmaa» stehen, mit Name, Status, zuletzt und fällig am; nur lesen. Bemerkungen und wer erledigt hat, sieht er nie. Ohne sichtbare Arbeit keine Karte.
+- **Anlagenliste (nur Solarmaa):** pro Anlage eine Pille «n Wartungen fällig» (orange) bzw. «…, davon m überfällig» oder «n Wartungen überfällig» (rot), oben zusammengezählt. Gezählt werden überfällige, bald fällige und Arbeiten ohne Datum (eine Arbeit ohne Datum soll auffallen, bis ihr Datum erfasst ist). Aufgefrischt im Takt der Liste (30 s). Zwei-Faktor ist dafür nicht nötig: Es kommen nur Zahlen pro Anlage heraus.
+- **Keine E-Mail** (Entscheid vom 08.12.2026): Hinweise vorerst nur im Portal. Später, wenn ein SMTP-Konto festgelegt ist.
+- **Datenbank:** Tabellen `wartung_arbeiten` (Name 1–80 Zeichen ohne Steuer- und Richtungszeichen, Intervall 1–120 Monate, letztes Datum oder leer, `sichtbar_kunde`) und `wartung_verlauf` (Datum, Bemerkung, `erledigt_von` = E-Mail des Kontos). Beide werden mit der Anlage gelöscht; RLS an, keine Regel, keine Rechte: für niemanden per REST lesbar. Alles läuft über Funktionen, die die Rechte selbst prüfen:
+  - `wartung_liste(anlage)`: Kunde nur eigene Anlage und nur sichtbare Arbeiten, Solarmaa alle; liefert `heute`, Fälligkeit und Status, nie Bemerkung oder Person;
+  - `wartung_setzen(id oder null, anlage, name, intervall, letztes, sichtbar)`, `wartung_loeschen(id)`, `wartung_erledigt(id, datum, bemerkung)`, `wartung_verlauf(arbeit)`: nur Solarmaa mit Zwei-Faktor; der Verlauf ohne `erledigt_von` (steht nur in der Datenbank);
+  - `wartung_faellig(tage_voraus = 30)`: nur Solarmaa; Anzahl überfällig, bald, ohne Datum pro Anlage.
+- **Rückfall:** Kennt die Datenbank `wartung_liste()` noch nicht (404), fehlt die Karte; fehlt `wartung_faellig()`, fehlen nur die Pillen in der Liste. Alles andere läuft.
+
+### Auslieferung (Reihenfolge einhalten)
+
+1. `portal/supabase/schema.sql` im Supabase-Projekt einspielen (SQL Editor). Neu sind nur die zwei Tabellen und zehn Funktionen; Bestand, bisherige Seite und Pis laufen unverändert weiter (geprüft mit `tests/portal/run.sh`, Abschnitt «Eingespielte Datenbank (Stufe 4, Teil 2) hochziehen», auf dem seit 08.12.2026 eingespielten Stand a8254c0).
+2. Kontrolle: Bei einer Anlage, die sich meldet, steigt `letzter_kontakt` weiter (Table Editor → `anlagen`). Bleibt er stehen, Seite nicht veröffentlichen und melden.
+3. Portal-Seite von `stabil` veröffentlichen. In umgekehrter Reihenfolge fehlen nur Karte und Pillen (Rückfall, siehe oben).
+4. Pro Anlage die Arbeiten erfassen (Solarmaa-Konto mit Zwei-Faktor).
+
+### Geprüft und nicht geprüft (Wartung)
+
+- Geprüft, nur lokal: Rechte (Kunde, fremdes Konto, nicht angemeldet, Solarmaa ohne und mit Zwei-Faktor), Prüfung der Eingaben (Name, Intervall, Datum in der Zukunft und vor 2000, Bemerkung), Fälligkeit (31.01. + 1 Monat, 29.02. + 12 Monate, ohne Datum, Grenzen heute / 30 / 31 Tage), «erledigt» mit älterem Datum, Kunde mit zwei Anlagen, Löschen mit der Anlage in `tests/portal/test_wartung.sql` auf neuer und allen hochgezogenen Datenbanken; Seite im Handy-Format (auch 320 px) mit Anlegen, Eingabeprüfung, Erledigt (zweistufig), Pille wechselt, Verlauf mit HTML in der Bemerkung, Bearbeiten, Löschen, Zählung in der Liste, Kunde nur lesen, Rückfall, verspäteter Antwort beim Anlagenwechsel und Abmelden während des Ladens (`browser.js`).
+- Nicht geprüft: das Einspielen am echten Projekt; wie PostgREST `null` für `p_id` und ein Datum als Text (`"2026-12-08"`) an die Funktion übergibt (nach Doku angenommen: `null` wird SQL-null, Datum als ISO-Text; die Attrappe bildet das nach); die Datumsauswahl (`<input type="date">`) auf echten iPhones und Android-Geräten (nur Chromium im Handy-Format).
 
 ## Vor dem Start mit echten Kunden
 
