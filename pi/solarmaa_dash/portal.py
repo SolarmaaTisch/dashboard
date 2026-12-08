@@ -46,6 +46,9 @@ class Portal:
         self.konfig_hinweis: str | None = None
 
     def nutzlast(self, state) -> dict:
+        # Das Portal speichert vom Momentwert («live») und von den Tagessummen («heute») nur die Felder, die
+        # pi_melden() in portal/supabase/schema.sql kennt (live_bereinigen, heute_bereinigen). Neue Felder
+        # hier müssen dort nachgetragen werden, sonst kommen sie im Portal nicht an.
         now = state.now_payload()
         alarme = [{"text": a.get("text"), "stufe": a.get("stufe"), "seit": a.get("seit")}
                   for a in state.alarme.status()["offen"]][:20]
