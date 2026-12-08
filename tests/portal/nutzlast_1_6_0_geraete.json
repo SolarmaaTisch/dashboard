@@ -1,0 +1,56 @@
+{
+ "version": "1.6.0",
+ "status": "fehler",
+ "stoerung": false,
+ "live": {
+  "ts": 1781519400.0,
+  "pv_w": 4120.4,
+  "grid_w": -310.2,
+  "load_w": 3810.2,
+  "battery_w": null,
+  "soc": null,
+  "pv_wh_total": 1234567.0,
+  "import_wh_total": 98765.0,
+  "export_wh_total": 43210.0,
+  "soc_geschaetzt": false,
+  "pv_gemessen": true,
+  "grid_alter_s": 0.0,
+  "verbraucher": [
+   {
+    "name": "Wallbox Garage",
+    "art": "wallbox",
+    "w": 3680.5,
+    "status": "lädt",
+    "laedt": true,
+    "sitzung_wh": 5320.0
+   },
+   {
+    "name": "Wallbox Carport",
+    "art": "wallbox",
+    "w": null,
+    "status": "keine Daten"
+   },
+   {
+    "name": "Waermepumpe",
+    "art": "geraet",
+    "w": 0.0,
+    "relais": false
+   }
+  ]
+ },
+ "heute": {
+  "day": "2026-06-15",
+  "pv_wh": 23540.9,
+  "load_wh": 12363.1,
+  "import_wh": 0.0,
+  "export_wh": 5798.7,
+  "charge_wh": 7482.5,
+  "discharge_wh": 2103.4,
+  "ev_wh": 5580.8,
+  "eigenverbrauch_pct": 75.36755179283715,
+  "autarkie_pct": 100.0
+ },
+ "abregelung": null,
+ "alarme": [],
+ "fernwartung": false
+}

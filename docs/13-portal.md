@@ -1,4 +1,4 @@
-# Solarmaa-Portal (Stufen 1 und 3)
+# Solarmaa-Portal (Stufen 1, 3 und 4)
 
 Zentrale Webseite für alle Anlagen: Solarmaa sieht jede Anlage mit Status und Störungen, Kunden sehen ihre eigene, von überall, mit HTTPS und ohne App-Installation.
 
@@ -14,7 +14,8 @@ flowchart LR
 - **Pi-Token:** Jede Anlage hat einen geheimen Token. Gespeichert ist nur sein Hash. Geht ein Pi verloren, im Portal «Neuen Pi-Token erzeugen».
 
 - **Fernwartung (Stufe 3):** Solarmaa-Konten mit Zwei-Faktor-Anmeldung können pro Anlage ein Update auslösen und die Konfiguration ändern, sofern die Fernwartung auf dem Pi eingeschaltet ist. Siehe Kapitel «Fernwartung» unten.
-- **Anlagedoku:** Pro Anlage Dokumente (PDF, Bilder) mit Sichtbarkeit pro Dokument. Siehe Kapitel «Anlagedoku» unten. **Noch nicht ausgeliefert** (Datenbank und Seite nicht eingespielt).
+- **Update-Pakete (E9):** Öffentlicher Storage-Bucket `pi-pakete` für signierte Pakete der Pis. Hochladen nur über das Supabase-Dashboard; für angemeldete und nicht angemeldete Konten gibt es keine erlaubende Regel, dazu drei einschränkende (`pakete_schranke_hochladen`, `…_aendern`, `…_loeschen`). Noch nicht eingespielt. Am echten Projekt ungeprüft: ob das Hochladen im Dashboard trotz der einschränkenden Regeln geht (es nutzt die Dienstrolle) und wie lange die öffentliche Ablage eine ersetzte `freigabe.txt` zwischenspeichert. Ablauf: [15-update-pakete.md](15-update-pakete.md).
+- **Anlagedoku:** Pro Anlage Dokumente (PDF, Bilder) mit Sichtbarkeit pro Dokument. Siehe Kapitel «Anlagedoku» unten. Ausgeliefert am 14.11.2026: Datenbank, privater Bucket `anlagedoku` und 7 Regeln im Supabase-Projekt eingespielt und kontrolliert, Portal aus `stabil` veröffentlicht. Im echten Projekt geprüft (nur Datenbank): Hochladen ohne Reservierung wird abgewiesen, auch mit Zwei-Faktor. Hochladen, Abrufen und Löschen über die Storage-Schnittstelle sind erst mit dem ersten echten Dokument geprüft.
 
 Noch nicht gebaut: Hausansicht und Rechnungen im Portal, Alarm an Solarmaa bei ausbleibendem Pi (Stufe 2).
 
@@ -113,8 +114,9 @@ Geheime Werte (Passwörter, Tokens, API-Keys, ntfy-Thema, Lebenszeichen-Adresse)
 |---|---|
 | wartet auf den Pi | angelegt, noch nicht abgeholt. Nach einer Stunde: **verfallen** |
 | abgeholt, läuft | der Pi hat den Befehl. Die Nutzlast ist ab jetzt in der Datenbank gelöscht |
-| erledigt | Konfiguration: der Dienst läuft nach dem Neustart mit der neuen Fassung. Update: das Update-Protokoll meldet «OK» oder «Bereits aktuell» |
+| erledigt | Konfiguration: der Dienst läuft nach dem Neustart mit der neuen Fassung. Update: das Update-Protokoll meldet «OK» oder «Bereits aktuell» (ab 1.7.0 nur signierte Pakete, siehe [15-update-pakete.md](15-update-pakete.md)) |
 | fehler | abgelehnt oder fehlgeschlagen, mit Begründung des Pi |
+| verschoben | Update nicht gestartet, weil abgeregelt wurde oder eine Freigabe ausstand (in der Datenbank Zustand «fehler» mit Text «Verschoben: …»). Später erneut senden |
 | keine Quittung | abgeholt, aber seit 45 Minuten keine Antwort (Pi offline, Stromausfall). Eine späte Quittung kommt noch an |
 
 Der Pi lehnt ab: bei ausgeschalteter Fernwartung, **während einer Abregelung** (auch im Modus `simulation`) und solange danach die Freigabe eines Wechselrichters aussteht (Zustand nach dem Start unbekannt, letzte Vorgabe unter Nennleistung oder Schreibfehler), solange ein anderer Befehl läuft, ab dem siebten Befehl in einer Stunde, bei ungültiger Konfiguration, bei einer Änderung an gesperrten Abschnitten und wenn die Konfiguration auf dem Pi seit dem Laden im Portal geändert wurde («neu laden»).
@@ -208,6 +210,40 @@ Am echten Projekt nachgesehen (14.11.2026, nur lesend):
 - Die Storage-Schnittstelle von Supabase im Detail: Pfade (`/storage/v1/object/anlagedoku/…`, `…/object/authenticated/…`, Löschen mit `prefixes`), `x-upsert`, Statuscodes und Form der Fehler, Antwort beim Löschen, Feldnamen `size` und `mimetype` in `metadata`, ob Grenze und erlaubte Typen des Buckets durchgesetzt werden, ob Storage beim Hochladen und Löschen die Regeln wie nachgebildet anwendet.
 - Zwischenspeicher (CDN) nach einem Wechsel der Sichtbarkeit; ob Kunden selbst signierte Links erzeugen können.
 - Die Inhalts-Sicherheitsrichtlinie (`img-src … blob:`) auf Vercel; Herunterladen auf iOS und Android.
+
+## Geräte im Portal (Stufe 4, Teil 1)
+
+> **Stand (08.12.2026):** auf dem Entwicklungs-Branch, noch nicht ausgeliefert. Grundlage: Entscheid E10 in [`ENTSCHEIDE.md`](ENTSCHEIDE.md). Kein neuer Pi-Stand nötig: alles kommt aus dem, was Pi 1.5.0 und 1.6.0 schon melden.
+
+Was als `[[geraet]]` der Anlage eingetragen ist, sieht der Eigentümer (und Solarmaa) wie im Pi-Dashboard. Mieterzähler (`[[haus.einheit.zaehler]]`) kommen nicht ins Portal.
+
+- **Jetzt:** Batterie-Kachel wie bisher (Ladestand, «ca.» bei geschätztem Ladestand, lädt/entlädt). Pro Wallbox eine Kachel mit Name, Leistung und Status; bei nur einer Wallbox heisst sie wie bisher «Auto». Weitere Verbraucher (Stecker, Wärmepumpe usw.) als Liste mit Name und Leistung («–» ohne Messwert), nur live.
+- **Heute:** «Batterie geladen» und «Batterie entladen» (nur wenn der Pi die Werte meldet und eine Batterie da ist), «davon Auto» (nur wenn Energie geflossen ist).
+- **Tagesverlauf:** Auto als gestrichelte Linie im bisherigen Diagramm; eigenes Diagramm «Batterie» mit Ladestand (0–100 %, rechte Achse) und Leistung um die Nulllinie (oben Entladen, unten Laden), nur wenn Batteriewerte vorhanden sind.
+- **Zwei-Faktor in der Anlagenliste:** Solarmaa-Konten können den Code schon in der Liste bestätigen. Eingerichtet wird der Faktor weiterhin in der Karte «Fernwartung».
+
+### Prüfung der Meldungen (Lücke L2)
+
+`pi_melden()` nimmt nur noch Werte an, die Sinn ergeben, und bricht dabei nie ab (sonst erschiene die Anlage offline und Fernbefehle blieben liegen):
+
+- Zahlen nur als JSON-Zahl im Bereich: Leistungen ±10 MW, Ladestand 0–100 %, Tageswerte 0–100 MWh. Alles andere (Text, zu gross, negativ bei Energie) wird `null`; fehlende Pflichtwerte der Tageswerte wie bisher 0, Batterie geladen/entladen bleiben `null` (= nicht gemeldet).
+- Vom Momentwert wird nur gespeichert, was das Portal liest: `pv_w`, `load_w`, `grid_w`, `battery_w`, `soc`, `soc_geschaetzt`, `verbraucher` (höchstens 20; je `name` bis 60 Zeichen ohne Steuer- und Richtungszeichen, `art` nur `wallbox` oder `geraet`, `w`, `status` bis 40 Zeichen, `laedt`). Zählerstände, `sitzung_wh`, `relais` usw. fallen weg.
+- `abregelung` nur als Objekt, `alarme` nur als Liste, `stoerung` und `fernwartung` nur bei `true`.
+- **Neue Felder einer künftigen Pi-Version** müssen in `live_bereinigen()` bzw. `heute_bereinigen()` nachgetragen werden, sonst kommen sie im Portal nicht an (Hinweis auch in `pi/solarmaa_dash/portal.py`).
+- Nicht abgedeckt: Eine Meldung, die gar kein gültiges JSON ist (z. B. `NaN` aus Python), lehnt schon Supabase ab, bevor `pi_melden()` läuft.
+
+Neue Spalten: `messwerte.ev_w` (Auto, Summe der Wallboxen, 5-Minuten-Mittel), `tageswerte.charge_wh` und `discharge_wh`. Lesbar wie die übrigen Spalten (Kunde nur eigene Anlage).
+
+### Auslieferung (Reihenfolge einhalten)
+
+1. `portal/supabase/schema.sql` im Supabase-Projekt einspielen (SQL Editor). Bestand bleibt; die bisherige Seite und Pis 1.5.0/1.6.0 laufen unverändert weiter (geprüft mit `tests/portal/run.sh`, Abschnitt «Eingespielte Datenbank (Anlagedoku) hochziehen», mit echten Meldungen von 1.5.0 und 1.6.0). Der Bucket `pi-pakete` (E9) wird dabei leer mit angelegt.
+2. Kontrolle: Bei einer Anlage, die sich meldet, steigt `letzter_kontakt` weiter (Table Editor → `anlagen`). Bleibt er stehen, Seite nicht veröffentlichen und melden.
+3. Portal-Seite von `stabil` veröffentlichen. In umgekehrter Reihenfolge lädt die neue Seite den Verlauf ohne Auto und Batterie (Rückfall), alles andere läuft.
+
+### Geprüft und nicht geprüft (Geräte)
+
+- Geprüft, nur lokal: Datenbankregeln und Bereinigung (`tests/portal/test_geraete.sql`) auf neuer und hochgezogenen Datenbanken; echter Pi-Code (Demo) gegen die Attrappe (`pi_ablauf.py`); Seite im Handy-Format mit zwei Wallboxen (eine ohne Daten), HTML im Gerätenamen, ohne und mit Batterie, 320 px Breite, Datenbank ohne `ev_w` (`browser.js`).
+- Nicht geprüft: echte Wallboxen und Stecker (L5), das Einspielen am echten Projekt, die Antwort von PostgREST bei fehlender Spalte (angenommen 400, wie in der PostgREST-Doku).
 
 ## Vor dem Start mit echten Kunden
 

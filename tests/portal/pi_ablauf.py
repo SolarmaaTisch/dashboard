@@ -144,6 +144,15 @@ def ablauf_neu() -> None:
     ok("Pi meldet sich, kein Fehler", pi.state.portal.fehler is None and pi.state.portal.letzter_erfolg,
        str(pi.state.portal.fehler))
     ok("Portal kennt den Schalter Fernwartung", sql(f"select fernwartung from public.anlagen where id = '{a_id}'") == "t")
+    # Demo-Anlage mit Batterie und Wallbox: Auto und Batterie kommen im Verlauf und in den Tageswerten an
+    ok("Verlauf: Auto, Batterie und Ladestand gefüllt",
+       sql(f"select ev_w is not null and battery_w is not null and soc is not null from public.messwerte where anlage_id = '{a_id}'") == "t")
+    ok("Tageswerte: Batterie geladen/entladen gemeldet",
+       sql(f"select charge_wh is not null and discharge_wh is not null from public.tageswerte where anlage_id = '{a_id}'") == "t")
+    live = json.loads(sql(f"select live from public.anlagen where id = '{a_id}'"))
+    ok("Momentwert: Wallbox der Demo mit Name, Art und Status",
+       [(v["name"], v["art"], v["status"] in ("lädt", "verbunden")) for v in live["verbraucher"]] == [("Wallbox (Demo)", "wallbox", True)],
+       str(live.get("verbraucher")))
     konfig = sql(f"select to_jsonb(text) from public.anlagen_konfig where anlage_id = '{a_id}'", "aal2")
     konfig = json.loads(konfig)
     ok("maskierte Konfiguration liegt im Portal", "********" in konfig and 'name = "Ablauf Alt"' in konfig)

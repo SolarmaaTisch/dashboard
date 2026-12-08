@@ -1,4 +1,4 @@
--- Solarmaa-Portal (Stufen 1 und 3): Datenbankstruktur für Supabase (Postgres)
+-- Solarmaa-Portal (Stufen 1, 3 und 4): Datenbankstruktur für Supabase (Postgres)
 -- Im Supabase-Dashboard unter «SQL Editor» einfügen und ausführen. Mehrfach ausführbar.
 --
 -- Sicherheitsmodell
@@ -34,6 +34,19 @@
 --     von Supabase (/object/upload/sign) werden nur beim Erzeugen geprüft (siehe docs/13-portal.md).
 --   * Neben den erlaubenden Regeln (to authenticated) stehen einschränkende Regeln (as restrictive, für
 --     alle Rollen): Auch eine künftige, zu weit gefasste Regel auf storage.objects öffnet den Bucket nicht.
+--
+-- Meldungen der Pis (Stufe 4, Teil 1)
+--   * pi_melden() prüft jeden Wert selbst: Zahlen nur als JSON-Zahl im erlaubten Bereich (sonst null), Texte
+--     gekürzt und ohne Steuerzeichen. Ein unsinniger Wert bricht die Meldung nie ab (sonst erschiene die
+--     Anlage offline, und Fernbefehle blieben liegen).
+--   * Vom Momentwert («live») wird nur gespeichert, was das Portal anzeigt (Liste in live_bereinigen()).
+--     Schickt eine neue Pi-Version neue Felder, müssen sie dort nachgetragen werden, sonst kommen sie nicht an.
+
+-- Update-Pakete für die Pis (Entscheid E9)
+--   * Öffentlicher Storage-Bucket «pi-pakete»: <kanal>/freigabe.txt und <kanal>/solarmaa-dash-<version>.tar.gz.
+--     Die Pakete enthalten keine Geheimnisse; geschützt sind sie durch die Signatur, die jeder Pi prüft.
+--   * Hochladen nur über das Supabase-Dashboard. Für anon und authenticated gibt es keine erlaubende Regel,
+--     dazu einschränkende Regeln: Auch eine künftige, zu weit gefasste Regel erlaubt dort kein Schreiben.
 
 create extension if not exists pgcrypto with schema extensions;
 
@@ -82,6 +95,11 @@ create table if not exists public.tageswerte (
   export_wh real not null default 0, ev_wh real not null default 0,
   primary key (anlage_id, tag)
 );
+
+-- Stufe 4: Auto im Tagesverlauf, Batterie in den Tageswerten (null = vom Pi nicht gemeldet)
+alter table public.messwerte add column if not exists ev_w real;
+alter table public.tageswerte add column if not exists charge_wh real;
+alter table public.tageswerte add column if not exists discharge_wh real;
 
 -- Stufe 3: Fernwartung ist pro Anlage aus, bis der Pi sie meldet ([portal] fernwartung = true).
 alter table public.anlagen add column if not exists fernwartung boolean not null default false;
@@ -205,14 +223,105 @@ grant select (id, anlage_id, pfad, titel, kategorie, dateiname, typ, groesse, si
   on public.dokumente to authenticated;
 
 -- ---------------------------------------------------------------- Pi meldet Daten
+-- Zahl aus einem JSON-Objekt: nur eine JSON-Zahl zwischen lo und hi, sonst null. Wirft nie
+-- (Text, fehlender Schlüssel, kein Objekt, riesige Zahl: alles null).
+create or replace function public.zahl(j jsonb, k text, lo real, hi real) returns real
+language plpgsql immutable set search_path = pg_catalog as $$
+declare v numeric;
+begin
+  if jsonb_typeof(j) is distinct from 'object' or jsonb_typeof(j -> k) is distinct from 'number' then
+    return null;
+  end if;
+  v := (j -> k)::numeric;             -- JSON kennt weder NaN noch Unendlich; numeric fasst jede JSON-Zahl
+  if v between lo::numeric and hi::numeric then return v::real; end if;
+  return null;
+exception when others then
+  return null;
+end;
+$$;
+
+-- Text aus einem JSON-Objekt: nur ein JSON-Text, ohne Steuer- und Richtungszeichen, getrimmt, höchstens n Zeichen.
+create or replace function public.text_wert(j jsonb, k text, n int) returns text
+language plpgsql immutable set search_path = pg_catalog as $$
+begin
+  if jsonb_typeof(j) is distinct from 'object' or jsonb_typeof(j -> k) is distinct from 'string' then
+    return null;
+  end if;
+  return nullif(left(btrim(regexp_replace(j ->> k, '[\x01-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]', '', 'g')), n), '');
+exception when others then
+  return null;
+end;
+$$;
+
+-- Momentwert des Pi bereinigen: nur die Felder, die das Portal (neue und ältere Seite) liest.
+-- Neue Felder einer künftigen Pi-Version hier nachtragen (siehe auch pi/solarmaa_dash/portal.py).
+-- Grenzen nur gegen Unsinn: Leistungen ±10 MW, Ladestand 0–100 %. Höchstens 20 Verbraucher.
+-- art: nur die Werte, die der Pi-Code setzt (sources.py: "wallbox", sonst "geraet").
+create or replace function public.live_bereinigen(l jsonb) returns jsonb
+language plpgsql immutable set search_path = pg_catalog, public as $$
+declare v jsonb := null;
+begin
+  if jsonb_typeof(l) is distinct from 'object' then return null; end if;
+  if jsonb_typeof(l -> 'verbraucher') = 'array' then
+    select jsonb_agg(jsonb_build_object(
+             'name', public.text_wert(e, 'name', 60),
+             'art', case when e ->> 'art' = 'wallbox' then 'wallbox' else 'geraet' end,
+             'w', public.zahl(e, 'w', -10000000, 10000000),
+             'status', public.text_wert(e, 'status', 40),
+             'laedt', case when jsonb_typeof(e -> 'laedt') = 'boolean' then (e -> 'laedt')::boolean end)
+           order by i)
+      into v
+      from jsonb_array_elements(l -> 'verbraucher') with ordinality x(e, i)
+     where i <= 20 and jsonb_typeof(e) = 'object';
+  end if;
+  return jsonb_build_object(
+    'pv_w', public.zahl(l, 'pv_w', -10000000, 10000000),
+    'load_w', public.zahl(l, 'load_w', -10000000, 10000000),
+    'grid_w', public.zahl(l, 'grid_w', -10000000, 10000000),
+    'battery_w', public.zahl(l, 'battery_w', -10000000, 10000000),
+    'soc', public.zahl(l, 'soc', 0, 100),
+    'soc_geschaetzt', coalesce(l -> 'soc_geschaetzt' = 'true'::jsonb, false),
+    'verbraucher', v);
+exception when others then
+  return null;
+end;
+$$;
+
+-- Tagessummen des Pi bereinigen (0 bis 100 MWh je Wert; day nur als gültiges Datum JJJJ-MM-TT).
+create or replace function public.heute_bereinigen(h jsonb) returns jsonb
+language plpgsql immutable set search_path = pg_catalog, public as $$
+declare v_tag date := null;
+begin
+  if jsonb_typeof(h) is distinct from 'object' then return null; end if;
+  if (h ->> 'day') ~ '^\d{4}-\d{2}-\d{2}$' then
+    begin
+      v_tag := (h ->> 'day')::date;
+    exception when others then
+      v_tag := null;
+    end;
+  end if;
+  return jsonb_build_object(
+    'day', to_char(v_tag, 'YYYY-MM-DD'),
+    'pv_wh', public.zahl(h, 'pv_wh', 0, 100000000),
+    'load_wh', public.zahl(h, 'load_wh', 0, 100000000),
+    'import_wh', public.zahl(h, 'import_wh', 0, 100000000),
+    'export_wh', public.zahl(h, 'export_wh', 0, 100000000),
+    'charge_wh', public.zahl(h, 'charge_wh', 0, 100000000),
+    'discharge_wh', public.zahl(h, 'discharge_wh', 0, 100000000),
+    'ev_wh', public.zahl(h, 'ev_wh', 0, 100000000));
+exception when others then
+  return null;
+end;
+$$;
+
 create or replace function public.pi_melden(p_token text, p_daten jsonb) returns jsonb
 language plpgsql security definer set search_path = public, extensions as $$
 declare
   a_id uuid;
-  l jsonb := p_daten -> 'live';
-  h jsonb := p_daten -> 'heute';
+  l jsonb := public.live_bereinigen(p_daten -> 'live');
+  h jsonb := public.heute_bereinigen(p_daten -> 'heute');
+  v_ev real;
   slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 300) * 300);
-  v_tag date;
   v_befehle jsonb := '[]'::jsonb;
   -- Textvergleich statt Cast: ein unsinniger Wert bricht die Meldung nicht ab, sondern gilt als «aus»
   v_fern boolean := coalesce((p_daten ->> 'fernwartung') = 'true', false);
@@ -231,16 +340,20 @@ begin
     version = left(p_daten ->> 'version', 40),
     live = l, heute = h,
     status = left(p_daten ->> 'status', 20),
-    stoerung = coalesce((p_daten ->> 'stoerung')::boolean, false),
-    abregelung = p_daten -> 'abregelung',
-    alarme = coalesce(p_daten -> 'alarme', '[]'::jsonb),
+    stoerung = coalesce((p_daten ->> 'stoerung') = 'true', false),
+    abregelung = case when jsonb_typeof(p_daten -> 'abregelung') = 'object' then p_daten -> 'abregelung' end,
+    alarme = case when jsonb_typeof(p_daten -> 'alarme') = 'array' then p_daten -> 'alarme' else '[]'::jsonb end,
     fernwartung = v_fern
   where id = a_id;
 
   if l is not null then
-    insert into public.messwerte as m (anlage_id, ts, pv_w, load_w, grid_w, battery_w, soc)
+    -- Auto: Summe der Wallboxen mit Messwert (null, wenn keine Wallbox einen Wert liefert)
+    select sum((e ->> 'w')::real) into v_ev
+      from jsonb_array_elements(case when jsonb_typeof(l -> 'verbraucher') = 'array' then l -> 'verbraucher' else '[]'::jsonb end) e
+     where e ->> 'art' = 'wallbox' and jsonb_typeof(e -> 'w') = 'number';
+    insert into public.messwerte as m (anlage_id, ts, pv_w, load_w, grid_w, battery_w, soc, ev_w)
     values (a_id, slot, (l ->> 'pv_w')::real, (l ->> 'load_w')::real, (l ->> 'grid_w')::real,
-            (l ->> 'battery_w')::real, (l ->> 'soc')::real)
+            (l ->> 'battery_w')::real, (l ->> 'soc')::real, v_ev)
     on conflict (anlage_id, ts) do update set
       pv_w = (coalesce(m.pv_w, 0) * m.n + coalesce(excluded.pv_w, 0)) / (m.n + 1),
       load_w = (coalesce(m.load_w, 0) * m.n + coalesce(excluded.load_w, 0)) / (m.n + 1),
@@ -249,18 +362,20 @@ begin
       battery_w = case when excluded.battery_w is null then m.battery_w
                        else (coalesce(m.battery_w, 0) * m.n + excluded.battery_w) / (m.n + 1) end,
       soc = coalesce(excluded.soc, m.soc),
+      ev_w = case when excluded.ev_w is null then m.ev_w
+                  else (coalesce(m.ev_w, 0) * m.n + excluded.ev_w) / (m.n + 1) end,
       n = m.n + 1;
   end if;
 
-  if h is not null and (h ->> 'day') ~ '^\d{4}-\d{2}-\d{2}$' then
-    v_tag := (h ->> 'day')::date;
-    insert into public.tageswerte (anlage_id, tag, pv_wh, load_wh, import_wh, export_wh, ev_wh)
-    values (a_id, v_tag, coalesce((h ->> 'pv_wh')::real, 0), coalesce((h ->> 'load_wh')::real, 0),
+  if h ->> 'day' is not null then
+    insert into public.tageswerte (anlage_id, tag, pv_wh, load_wh, import_wh, export_wh, ev_wh, charge_wh, discharge_wh)
+    values (a_id, (h ->> 'day')::date, coalesce((h ->> 'pv_wh')::real, 0), coalesce((h ->> 'load_wh')::real, 0),
             coalesce((h ->> 'import_wh')::real, 0), coalesce((h ->> 'export_wh')::real, 0),
-            coalesce((h ->> 'ev_wh')::real, 0))
+            coalesce((h ->> 'ev_wh')::real, 0), (h ->> 'charge_wh')::real, (h ->> 'discharge_wh')::real)
     on conflict (anlage_id, tag) do update set
       pv_wh = excluded.pv_wh, load_wh = excluded.load_wh, import_wh = excluded.import_wh,
-      export_wh = excluded.export_wh, ev_wh = excluded.ev_wh;
+      export_wh = excluded.export_wh, ev_wh = excluded.ev_wh,
+      charge_wh = excluded.charge_wh, discharge_wh = excluded.discharge_wh;
   end if;
   -- Fernwartung: offene Befehle mitgeben (höchstens eine Stunde alt), als «gesendet» markieren.
   -- Die Nutzlast wird in derselben Transaktion gelöscht: Sie liegt nur, bis der Pi sie abholt.
@@ -558,8 +673,12 @@ revoke execute on function public.pi_melden(text, jsonb), public.anlage_anlegen(
   public.befehl_anlegen(uuid, text, jsonb), public.pi_ergebnis(text, uuid, boolean, text), public.pi_konfig(text, text),
   public.darf_dokument(text, text), public.dokument_recht(),
   public.dokument_anlegen(uuid, text, text, text, text, bigint, boolean), public.dokument_fertig(uuid),
-  public.dokument_aendern(uuid, text, text, boolean), public.dokument_loeschen_beginnen(uuid), public.dokument_loeschen(uuid)
+  public.dokument_aendern(uuid, text, text, boolean), public.dokument_loeschen_beginnen(uuid), public.dokument_loeschen(uuid),
+  public.zahl(jsonb, text, real, real), public.text_wert(jsonb, text, int), public.live_bereinigen(jsonb),
+  public.heute_bereinigen(jsonb)
   from public, anon, authenticated;
+-- zahl(), text_wert(), live_bereinigen() und heute_bereinigen() braucht nur pi_melden() (läuft als Eigentümer):
+-- für niemanden freigegeben.
 grant execute on function public.pi_melden(text, jsonb), public.pi_ergebnis(text, uuid, boolean, text),
   public.pi_konfig(text, text) to anon, authenticated;
 grant execute on function public.hat_2fa(), public.befehl_anlegen(uuid, text, jsonb) to authenticated;
@@ -611,3 +730,24 @@ create policy anlagedoku_schranke_aendern on storage.objects as restrictive for 
 drop policy if exists anlagedoku_schranke_loeschen on storage.objects;
 create policy anlagedoku_schranke_loeschen on storage.objects as restrictive for delete to public
   using (bucket_id is distinct from 'anlagedoku' or public.darf_dokument(name, 'loeschen'));
+
+-- ---------------------------------------------------------------- Update-Pakete: Storage-Bucket und Regeln (E9)
+-- Öffentlich lesbar (Download ohne Anmeldung über /storage/v1/object/public/pi-pakete/…). Grenze 20 MB pro
+-- Datei (ein Paket hat heute rund 0,3 MB). Kein Typfilter: Welchen Typ der Browser beim Hochladen von
+-- .tar.gz und .txt meldet, ist ungeprüft; ein falscher Filter würde nur das Hochladen verhindern, die
+-- Sicherheit kommt von der Signatur. Jedes Einspielen setzt die Werte zurück. (Am echten Projekt
+-- ungeprüft: Hochladen über das Dashboard trotz der einschränkenden Regeln, es nutzt die Dienstrolle.)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('pi-pakete', 'pi-pakete', true, 20971520, null)
+on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+-- Keine erlaubende Regel. Einschränkende Regeln für alle Rollen: in «pi-pakete» nie hochladen, ändern, löschen.
+drop policy if exists pakete_schranke_hochladen on storage.objects;
+create policy pakete_schranke_hochladen on storage.objects as restrictive for insert to public
+  with check (bucket_id is distinct from 'pi-pakete');
+drop policy if exists pakete_schranke_aendern on storage.objects;
+create policy pakete_schranke_aendern on storage.objects as restrictive for update to public
+  using (bucket_id is distinct from 'pi-pakete') with check (bucket_id is distinct from 'pi-pakete');
+drop policy if exists pakete_schranke_loeschen on storage.objects;
+create policy pakete_schranke_loeschen on storage.objects as restrictive for delete to public
+  using (bucket_id is distinct from 'pi-pakete');

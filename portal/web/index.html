@@ -53,6 +53,18 @@
       <button class="btn primary" id="addOpen" hidden>Anlage hinzufügen</button>
     </div>
     <div class="summary" id="summary"></div>
+    <div class="card" id="listMfa" hidden>
+      <p id="listMfaOk" hidden><span class="pill ok">Zwei-Faktor bestätigt</span></p>
+      <form id="fListMfa" hidden novalidate>
+        <label for="listMfaCode">Zwei-Faktor bestätigen: Code aus der Authenticator-App</label>
+        <div class="row">
+          <input id="listMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 Ziffern">
+          <button class="btn primary" type="submit">Bestätigen</button>
+        </div>
+      </form>
+      <p class="muted small" id="listMfaNeu" hidden>Für dieses Konto ist noch keine Zwei-Faktor-Anmeldung eingerichtet. Einrichten: eine Anlage öffnen, Karte «Fernwartung».</p>
+      <p class="err" id="listMfaErr" role="alert" hidden></p>
+    </div>
     <p class="err" id="listErr" role="alert" hidden></p>
     <form class="card" id="fAdd" hidden novalidate>
       <h2>Neue Anlage</h2>
@@ -83,11 +95,20 @@
     <div class="banner warn" id="pAlarm" hidden></div>
     <div class="banner info" id="pCurtail" hidden></div>
     <div class="tiles" id="pNow"></div>
+    <div id="pVerbrBox" hidden>
+      <h3>Weitere Verbraucher</h3>
+      <ul class="list verbr" id="pVerbr"></ul>
+    </div>
     <h2>Heute</h2>
     <div class="tiles" id="pToday"></div>
     <h2>Tagesverlauf</h2>
-    <div class="legend"><span class="lg pv">Produktion</span><span class="lg home">Verbrauch</span></div>
+    <div class="legend"><span class="lg pv">Produktion</span><span class="lg home">Verbrauch</span><span class="lg ev" id="lgEv" hidden>Auto</span></div>
     <svg class="chart" id="chDay" role="img" aria-label="Tagesverlauf"></svg>
+    <div id="batBox" hidden>
+      <h3>Batterie</h3>
+      <div class="legend"><span class="lg soc">Ladestand in % (rechts)</span><span class="lg bat">Leistung in kW (oben Entladen, unten Laden)</span></div>
+      <svg class="chart klein" id="chBat" role="img" aria-label="Batterie im Tagesverlauf"></svg>
+    </div>
     <h2>Letzte 30 Tage</h2>
     <svg class="chart" id="chDays" role="img" aria-label="Letzte 30 Tage"></svg>
     <div class="card" id="pDoku" hidden>

@@ -190,6 +190,14 @@ function piRunde(token, ordner = piDir) {
   ok("HTML im Ergebnis wird als Text gezeigt, nichts ausgeführt", (await p.evaluate(() => window.xss)) === undefined && (await p.locator("#fernBefehle img, #fernBefehle script").count()) === 0);
   await pruefen("langes Ergebnis mit HTML");
 
+  // ---------------------------------------------------------------- Update verschoben: kein roter Fehler
+  sql(`update public.befehle set status = 'fehler', ergebnis = 'Verschoben: Anlage wird gerade abgeregelt. Später erneut starten (oder: sudo solarmaa-update --erzwingen).' where id = (select id from public.befehle order by erstellt desc limit 1)`);
+  await p.tap("#back"); await p.waitForSelector(".plant"); await p.tap(".plant");
+  await p.waitForFunction(() => (document.querySelector("#fernBefehle li")?.textContent || "").includes("Verschoben:"));
+  const pille = p.locator("#fernBefehle li").first().locator(".pill");
+  ok("verschobenes Update: neutral «verschoben», nicht «fehler»",
+     (await pille.textContent()) === "verschoben" && !(await pille.getAttribute("class")).includes("bad"));
+
   // ---------------------------------------------------------------- Ablauf 9: Pi kommt nicht, Befehl verfällt
   await zweimal("#fernUpdate"); await warteStand("wartet auf den Pi");
   sql("update public.befehle set erstellt = now() - interval '2 hours' where status = 'offen'");
@@ -666,6 +674,112 @@ function piRunde(token, ordner = piDir) {
   await ohneToken("nächstes Konto im selben Browser");
   await abmelden();
   antworten.splice(0, antworten.length, ...antworten.filter((a) => !/^401 /.test(a)));
+
+  // ================================================================ Stufe 4, Schritt 0: Zwei-Faktor in der Anlagenliste
+  schritt = "Zwei-Faktor in der Liste";
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant");
+  await p.waitForSelector("#fListMfa:not([hidden])");
+  ok("Liste (Solarmaa ohne Zwei-Faktor): Code-Feld statt Bestätigung", (await p.isHidden("#listMfaOk")) && (await p.isHidden("#listMfaNeu")));
+  await pruefen("Liste mit Zwei-Faktor-Feld");
+  await p.fill("#listMfaCode", "111111"); await p.tap("#fListMfa button[type=submit]");
+  await p.waitForSelector("#listMfaErr:not([hidden])");
+  ok("Liste: falscher Code mit Meldung, Feld leer", /Code falsch/.test(await p.textContent("#listMfaErr")) && (await p.inputValue("#listMfaCode")) === "");
+  erwartet(/^422 POST \/auth\/v1\/factors\/.+\/verify/, "… falscher Code abgelehnt");
+  await p.fill("#listMfaCode", "424242"); await p.tap("#fListMfa button[type=submit]");
+  await p.waitForSelector("#listMfaOk:not([hidden])");
+  ok("Liste: Zwei-Faktor bestätigt, Formular weg, Meldung weg", (await p.isHidden("#fListMfa")) && (await p.isHidden("#listMfaErr")));
+  await oeffne(A); await p.waitForSelector("#mfaOk:not([hidden])");
+  ok("danach in der Anlage: Fernwartung ohne weiteren Code", (await p.isHidden("#fMfa")) && !/Zwei-Faktor/.test(await p.textContent("#fernHinweis")));
+  await zurListe();
+  ok("zurück in der Liste: weiterhin bestätigt", await p.isVisible("#listMfaOk"));
+  await pruefen("Liste mit bestätigtem Zwei-Faktor");
+  await abmelden();
+  await wieFrisch("nach dem Abmelden aus der Liste mit Zwei-Faktor");
+  ok("nach dem Abmelden: Code-Feld leer", (await p.inputValue("#listMfaCode")) === "");
+  await anmelden("kunde@example.ch"); await p.waitForSelector("#pNow .tile"); await p.waitForTimeout(500);
+  ok("Kunde: kein Zwei-Faktor-Feld in der Liste", await p.isHidden("#listMfa"));
+  await abmelden();
+
+  // ================================================================ Stufe 4, Teil 1: Geräte im Portal
+  schritt = "Geräte im Portal";
+  const G = "Geraete-Anlage";
+  const tokG = JSON.parse(sql(`select set_config('request.jwt.claims', '{"sub":"${CHEF}","aal":"aal2"}', false); select public.anlage_anlegen('${G}')`).split("\n").pop()).token;
+  const gId = sql(`select id from public.anlagen where name = '${G}'`);
+  const melden = (daten) => sql(`select public.pi_melden('${tokG}', '${JSON.stringify(daten).replace(/'/g, "''")}')`);
+  const LANG = "WallboxCarportMitSehrLangemNamenOhneLeerzeichen123456789012";
+  melden({ version: "1.6.0", status: "ok", fernwartung: false,
+    live: { pv_w: 6200, load_w: 5400, grid_w: -800, battery_w: null, soc: null, verbraucher: [
+      { name: "Wallbox Garage", art: "wallbox", w: 3680, status: "verbunden", laedt: true, sitzung_wh: 5300 },
+      { name: LANG, art: "wallbox", w: null, status: "keine Daten" },
+      { name: '<img src=x onerror="window.xss = 1">Pumpe', art: "geraet", w: 850, relais: true },
+      { name: "Steckdose", art: "geraet", w: null, status: "keine Daten" }] },
+    heute: { day: sql("select to_char(now(), 'YYYY-MM-DD')"), pv_wh: 20000, load_wh: 15000, import_wh: 1000, export_wh: 6000, charge_wh: 0, discharge_wh: 0, ev_wh: 5000 } });
+  // Verlauf der letzten zwei Stunden (nur heute), Auto mit Werten
+  sql(`insert into public.messwerte (anlage_id, ts, pv_w, load_w, ev_w) select '${gId}', ts, 5000, 4000, case when i % 2 = 0 then 3600 end
+       from (select i, to_timestamp(floor(extract(epoch from now()) / 300) * 300) - i * interval '5 minutes' as ts from generate_series(1, 24) i) x
+       where ts >= date_trunc('day', now()) on conflict do nothing`);
+  await anmelden("chef@solarmaa.ch"); await p.waitForSelector(".plant");
+  await oeffne(G); await p.waitForSelector("#pNow .tile.ev");
+  const kacheln = async (wo) => p.$$eval(`${wo} .tile`, (ts) => ts.map((t) => [...t.children].map((c) => c.textContent.trim()).join(" ").replace(/[’']/g, "'")));
+  let jetzt = await kacheln("#pNow");
+  ok("zwei Wallboxen: je eine Kachel mit Name, Leistung und Status", jetzt.includes("Wallbox Garage 3.7 kW lädt") && jetzt.includes(`${LANG} – keine Daten`), JSON.stringify(jetzt));
+  ok("… keine Kachel «Auto» und keine Batterie", !jetzt.some((t) => /^Auto|^Batterie/.test(t)), JSON.stringify(jetzt));
+  ok("weitere Verbraucher: Name als Text, Leistung, «–» ohne Wert",
+    (await p.isVisible("#pVerbrBox")) && JSON.stringify(await p.$$eval("#pVerbr li", (ls) => ls.map((l) => l.textContent))) === JSON.stringify(['<img src=x onerror="window.xss = 1">Pumpe850 W', "Steckdose–"]));
+  ok("… HTML im Namen wird nicht ausgeführt", (await p.locator("#pVerbr img, #pNow img").count()) === 0 && (await p.evaluate(() => window.xss)) === undefined);
+  let heute = await kacheln("#pToday");
+  ok("heute: «davon Auto», ohne Batterie keine Batterie-Kacheln", heute.includes("davon Auto 5.0 kWh") && !heute.some((t) => /Batterie/.test(t)), JSON.stringify(heute));
+  ok("Tagesverlauf: Auto als Linie, Legende sichtbar, kein Batterie-Diagramm",
+    (await p.locator("#chDay path.ev-l").count()) === 1 && (await p.isVisible("#lgEv")) && (await p.isHidden("#batBox")));
+  await pruefen("Geräte: zwei Wallboxen, ohne Batterie");
+
+  // eine Wallbox und eine Batterie mit geschätztem Ladestand
+  melden({ version: "1.6.0", status: "ok",
+    live: { pv_w: 3000, load_w: 2500, grid_w: 0, battery_w: -1200, soc: 55, soc_geschaetzt: true, verbraucher: [{ name: "Wallbox Garage", art: "wallbox", w: 0, status: "verbunden", laedt: false }] },
+    heute: { day: sql("select to_char(now(), 'YYYY-MM-DD')"), pv_wh: 20000, load_wh: 15000, import_wh: 1000, export_wh: 6000, charge_wh: 3000, discharge_wh: 1500, ev_wh: 0 } });
+  await zurListe(); await oeffne(G); await p.waitForSelector("#pNow .tile.bat");
+  jetzt = await kacheln("#pNow");
+  ok("eine Wallbox: Kachel «Auto» wie bisher; Batterie mit «ca.»", jetzt.includes("Auto 0 W verbunden") && jetzt.includes("Batterie ca. 55 % lädt 1.2 kW"), JSON.stringify(jetzt));
+  ok("keine weiteren Verbraucher: Liste versteckt", await p.isHidden("#pVerbrBox"));
+  heute = await kacheln("#pToday");
+  ok("heute: Batterie geladen und entladen, ohne Auto-Energie kein «davon Auto»",
+    heute.includes("Batterie geladen 3.0 kWh") && heute.includes("Batterie entladen 1.5 kWh") && !heute.some((t) => /davon Auto/.test(t)), JSON.stringify(heute));
+  await p.waitForSelector("#batBox:not([hidden])");
+  ok("Batterie-Diagramm mit Ladestand und Leistung", (await p.locator("#chBat path.soc-l").count()) === 1 && (await p.locator("#chBat path.bat-l").count()) === 1);
+  await pruefen("Geräte: eine Wallbox, Batterie");
+  await p.setViewportSize({ width: 320, height: 640 });                // kleinstes übliches Handy
+  await zurListe(); await oeffne(G); await p.waitForSelector("#batBox:not([hidden])");
+  await pruefen("Geräte bei 320 px Breite");
+  await p.setViewportSize(devices["iPhone 13"].viewport);
+  await p.waitForTimeout(600);                       // das Neuzeichnen nach der Grössenänderung ist durch
+
+  // Seite vor der Datenbank: Spalte ev_w fehlt -> 400, Verlauf ohne die neuen Werte
+  sql("alter table public.messwerte drop column ev_w");
+  const mwAbfragen = [];
+  const mwMit = (r) => { if (/\/rest\/v1\/messwerte\?/.test(r.url())) mwAbfragen.push(decodeURIComponent(new URL(r.url()).searchParams.get("select"))); };
+  p.on("request", mwMit);
+  await zurListe(); await oeffne(G);
+  await p.waitForFunction(() => document.querySelector("#chDay path.pv-l"));
+  p.off("request", mwMit);
+  sql("alter table public.messwerte add column ev_w real");
+  erwartet(/^400 GET \/rest\/v1\/messwerte/, "Datenbank ohne ev_w: Abfrage mit den neuen Spalten scheitert mit 400");
+  ok("… dann ohne die neuen Spalten geladen", JSON.stringify(mwAbfragen) === JSON.stringify(["ts,pv_w,load_w,battery_w,soc,ev_w", "ts,pv_w,load_w"]), JSON.stringify(mwAbfragen));
+  ok("… Tagesverlauf ohne Auto, ohne Batterie-Diagramm, Rest der Anlage intakt",
+    (await p.locator("#chDay path.ev-l").count()) === 0 && (await p.isHidden("#lgEv")) && (await p.isHidden("#batBox")) && (await p.locator("#pNow .tile.bat").count()) === 1,
+    JSON.stringify([await p.locator("#chDay path.ev-l").count(), await p.isHidden("#lgEv"), await p.isHidden("#batBox"), await p.locator("#pNow .tile.bat").count()]));
+  await pruefen("Datenbank ohne ev_w");
+
+  // Kunde sieht dasselbe wie im Pi-Dashboard; nach dem Abmelden bleibt nichts
+  sql(`select set_config('request.jwt.claims', '{"sub":"${CHEF}","aal":"aal2"}', false); select public.mitglied_setzen('${gId}', 'kunde@example.ch')`);
+  await abmelden();
+  await anmelden("kunde@example.ch"); await p.waitForSelector(".plant"); await oeffne(G); await p.waitForSelector("#pNow .tile.bat");
+  ok("Kunde: Batterie, Auto und Batterie-Diagramm seiner Anlage", (await kacheln("#pNow")).includes("Auto 0 W verbunden") && (await p.isVisible("#batBox")));
+  await pruefen("Kunde mit Geräten");
+  await abmelden();
+  const restG = await p.evaluate(() => ({ html: document.documentElement.outerHTML, bat: document.getElementById("chBat").childNodes.length, verbr: document.getElementById("pVerbr").textContent }));
+  ok("nach dem Abmelden: nichts von den Geräten im Dokument", !/Wallbox Garage|Pumpe|Batterie ca\./.test(restG.html) && restG.bat === 0 && restG.verbr === "");
+  await wieFrisch("nach dem Abmelden aus einer Anlage mit Geräten");
+  sql(`delete from public.anlagen where id = '${gId}'`);
 
   // ---------------------------------------------------------------- Ältere Token-Erneuerung überschreibt Zwei-Faktor nicht
   const ctx2 = await browser.newContext({ ...devices["iPhone 13"] });
