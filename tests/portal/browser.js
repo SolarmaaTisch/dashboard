@@ -1349,7 +1349,17 @@ function piRunde(token, ordner = piDir) {
   await p.fill("#nmText", "x".repeat(3999) + "😀😀");
   ok("über 4’000 Zeichen eingefügt: auf 4’000 gekürzt (Emoji ganz), Hinweis",
     (await p.inputValue("#nmText")) === "x".repeat(3999) + "😀" && /^4['’]000 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler"))
-    && /^Höchstens 4['’]000 Zeichen – der Rest wurde nicht übernommen\.$/.test(await p.textContent("#nmMsg")) && (await p.isVisible("#nmMsg")), await p.textContent("#nmMsg"));
+    && /^Höchstens 4['’]000 Zeichen – der Rest des eingefügten Textes wurde nicht übernommen\.$/.test(await p.textContent("#nmMsg")) && (await p.isVisible("#nmMsg")), await p.textContent("#nmMsg"));
+  // Einfügen am Anfang eines fast vollen Feldes: gekürzt wird der eingefügte Text, das eigene Ende bleibt
+  const einf = await p.evaluate(() => {
+    const t = document.getElementById("nmText");
+    t.value = "y".repeat(3950) + "ENDE"; t.setSelectionRange(0, 0);
+    t.value = "z".repeat(100) + t.value; t.setSelectionRange(100, 100);
+    t.dispatchEvent(new Event("input", { bubbles: true }));
+    return { v: t.value, c: t.selectionStart };
+  });
+  ok("Einfügen am Anfang: Ende des eigenen Textes bleibt, Überschuss aus dem eingefügten Teil entfernt",
+    [...einf.v].length === 4000 && einf.v.endsWith("ENDE") && einf.v.startsWith("z".repeat(46) + "y") && einf.c === 46, JSON.stringify({ l: einf.v.length, c: einf.c, a: einf.v.slice(0, 50), e: einf.v.slice(-6) }));
   await p.fill("#nmText", "x".repeat(5000));
   ok("5’000 Zeichen eingefügt: 4’000 bleiben", [...(await p.inputValue("#nmText"))].length === 4000);
   await p.fill("#nmText", "");

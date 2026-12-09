@@ -1321,14 +1321,19 @@
   }
   // Grenze nach Zeichen wie in der Datenbank (char_length zählt Codepoints, maxlength dagegen UTF-16-Einheiten,
   // ein Emoji wäre dort zwei): Was über 4000 Zeichen hinausgeht, wird abgeschnitten, mit Hinweis.
-  function nmEingabe() {
+  function nmEingabe(e) {
     const t = $("nmText"), z = [...t.value];
-    if (z.length > NM_MAX) {
-      const pos = t.selectionStart;
-      t.value = z.slice(0, NM_MAX).join("");
-      const c = Math.min(pos, t.value.length);
+    if (z.length > NM_MAX && !(e && e.isComposing)) {
+      // Überschuss direkt vor dem Cursor entfernen, also vom eben eingefügten Text;
+      // was davor und dahinter schon stand, bleibt erhalten.
+      const zuviel = z.length - NM_MAX;
+      const cp = [...t.value.slice(0, t.selectionStart ?? t.value.length)].length;
+      const start = Math.max(0, cp - zuviel);
+      z.splice(start, zuviel);
+      t.value = z.join("");
+      const c = z.slice(0, start).join("").length;
       t.setSelectionRange(c, c);
-      nmMsg(`Höchstens ${nf0.format(NM_MAX)} Zeichen – der Rest wurde nicht übernommen.`);
+      nmMsg(`Höchstens ${nf0.format(NM_MAX)} Zeichen – der Rest des eingefügten Textes wurde nicht übernommen.`);
     }
     nmZaehler();
   }
