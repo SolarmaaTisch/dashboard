@@ -1016,6 +1016,15 @@ function piRunde(token, ordner = piDir) {
   await pvJahrWaehlen(Y - 1);
   ok("Kunde: dieselbe Bewertung wie Solarmaa", (await pvZeilen())[12] === `${Y - 1}|3'543|2'670|-25 %|267/267`);
   ok("Kunde: bei «auffällig» der Satz «Solarmaa prüft das.»", (await p.textContent("#pvAuffaellig")).replace(/[−]/g, "-").endsWith(`${Y - 1} -25 %. Solarmaa prüft das.`), await p.textContent("#pvAuffaellig"));
+  // Grössenänderung: das Diagramm wird mit der neuen Breite neu gezeichnet (auch neben der Karte «Nachrichten»)
+  const pvViewBox = () => p.$eval("#chPvgis", (s) => s.getAttribute("viewBox"));
+  const vbVorher = await pvViewBox();
+  await p.setViewportSize({ width: 700, height: 844 });
+  await p.waitForFunction((v) => document.getElementById("chPvgis").getAttribute("viewBox") !== v, vbVorher, { timeout: 5000 }).catch(() => {});
+  const vbNachher = await pvViewBox();
+  await p.setViewportSize(devices["iPhone 13"].viewport);
+  ok("PVGIS-Diagramm nach Änderung der Fenstergrösse neu gezeichnet (breiter)", Number(vbNachher.split(" ")[2]) > Number(vbVorher.split(" ")[2]), `${vbVorher} -> ${vbNachher}`);
+  await p.waitForFunction((v) => document.getElementById("chPvgis").getAttribute("viewBox") === v, vbVorher, { timeout: 5000 });
   r = await direkt("/rest/v1/rpc/pvgis_setzen", { p_anlage: pId, p_kwh: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] });
   ok("Kunde: Werte setzen abgelehnt", r.status === 403, JSON.stringify(r));
   erwartet(/^403 POST \/rest\/v1\/rpc\/pvgis_setzen/, "… als Fehlantwort gesehen");
@@ -1300,7 +1309,7 @@ function piRunde(token, ordner = piDir) {
   ok("Kunde: Karte «Nachrichten» mit «Keine neuen Nachrichten»", (await p.textContent("#nmStand")) === "Keine neuen Nachrichten" && (await p.isHidden("#nmBox")));
   await nmOeffnen();
   ok("Kunde: leerer Verlauf, Hinweis ohne Versprechen einer Reaktionszeit, Zähler",
-    (await p.textContent("#nmVerlauf")) === "Noch keine Nachrichten" && (await p.textContent("#nmInfo")) === "Nachrichten gehen an Solarmaa. Antwort in der Regel hier im Portal."
+    (await p.textContent("#nmVerlauf")) === "Noch keine Nachrichten" && (await p.textContent("#nmInfo")) === "Ihre Nachricht geht an Solarmaa. Die Antwort erscheint hier; Sie erhalten keine E-Mail."
     && /^0 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")), await p.textContent("#nmZaehler"));
   await pruefen("Nachrichten offen (Kunde)");
   nmAnfragen.length = 0;
@@ -1327,9 +1336,22 @@ function piRunde(token, ordner = piDir) {
   ok("Doppelklick sendet einmal", nmAnfragen.filter((a) => /nachricht_senden/.test(a)).length === 1 && nmAnzahl(n1Id, "Doppelt getippt") === "1" && !(await p.isDisabled("#nmSenden")),
     JSON.stringify(nmAnfragen));
   await p.unroute("**/rest/v1/rpc/nachricht_senden", langsamSenden);
-  // Zähler: nahe an der Grenze markiert
-  await p.fill("#nmText", "x".repeat(3900));
-  ok("Zähler zeigt 3’900 von 4’000 und warnt", /^3['’]900 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")) && (await p.getAttribute("#nmZaehler", "class")).includes("nm-voll"));
+  // Zähler: ab 3800 markiert; gezählt wird wie in der Datenbank (Zeichen, nicht UTF-16-Einheiten)
+  const nmVoll = async () => (await p.getAttribute("#nmZaehler", "class") || "").includes("nm-voll");
+  await p.fill("#nmText", "x".repeat(3799));
+  ok("Zähler: 3’799 noch nicht markiert", /^3['’]799 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")) && !(await nmVoll()));
+  await p.fill("#nmText", "x".repeat(3800));
+  ok("Zähler zeigt 3’800 von 4’000 und warnt (ab 3800)", /^3['’]800 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")) && (await nmVoll()));
+  await p.fill("#nmText", "😀".repeat(2500));
+  ok("Emoji zählen als ein Zeichen (wie char_length): 2’500, nichts gekürzt, kein Hinweis",
+    /^2['’]500 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler")) && (await p.inputValue("#nmText")) === "😀".repeat(2500) && !/Höchstens/.test(await p.textContent("#nmMsg")),
+    await p.textContent("#nmZaehler"));
+  await p.fill("#nmText", "x".repeat(3999) + "😀😀");
+  ok("über 4’000 Zeichen eingefügt: auf 4’000 gekürzt (Emoji ganz), Hinweis",
+    (await p.inputValue("#nmText")) === "x".repeat(3999) + "😀" && /^4['’]000 \/ 4['’]000 Zeichen$/.test(await p.textContent("#nmZaehler"))
+    && /^Höchstens 4['’]000 Zeichen – der Rest wurde nicht übernommen\.$/.test(await p.textContent("#nmMsg")) && (await p.isVisible("#nmMsg")), await p.textContent("#nmMsg"));
+  await p.fill("#nmText", "x".repeat(5000));
+  ok("5’000 Zeichen eingefügt: 4’000 bleiben", [...(await p.inputValue("#nmText"))].length === 4000);
   await p.fill("#nmText", "");
   await abmelden();
 
@@ -1396,9 +1418,38 @@ function piRunde(token, ordner = piDir) {
   sql(`insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text) select '${n2Id}', false, '00000000-0000-0000-0000-000000000002', 'kunde@example.ch', 'Grenze ' || i from generate_series(1, 10 - (select count(*)::int from public.nachrichten where anlage_id = '${n2Id}')) i`);
   await anmelden("kunde@example.ch"); await p.waitForSelector(".plant"); await oeffne(N2); await nmOeffnen();
   await p.fill("#nmText", "Eine zu viel"); await p.tap("#nmSenden");
-  await nmFehlerText(/höchstens 10 pro Stunde/);
+  await nmFehlerText(/^Sie haben in der letzten Stunde schon 10 Nachrichten gesendet\. Bitte später erneut senden; Ihr Text bleibt stehen\.$/);
   erwartet(/^400 POST \/rest\/v1\/rpc\/nachricht_senden/, "Grenze pro Stunde: abgelehnt");
   ok("Grenze: Entwurf bleibt stehen, Knopf wieder frei", (await p.inputValue("#nmText")) === "Eine zu viel" && !(await p.isDisabled("#nmSenden")));
+  // Ältere Nachrichten laden: 52 Nachrichten mit derselben Zeit, die Seitengrenze (50) liegt mitten darin
+  sql(`delete from public.nachrichten where anlage_id = '${n2Id}';
+       insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text, erstellt)
+       select '${n2Id}', false, null, 'kunde@example.ch', 'Gleich ' || lpad(i::text, 2, '0'), now() - interval '2 hours' from generate_series(1, 52) i;
+       insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text, erstellt)
+       values ('${n2Id}', true, null, 'chef@solarmaa.ch', 'Neueste von Solarmaa', now() - interval '1 hour')`);
+  await zurListe(); await oeffne(N2); await nmOeffnen();
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 50);
+  ok("Verlauf: 50 Nachrichten, «Ältere Nachrichten laden» sichtbar", (await p.isVisible("#nmAelter")));
+  await pruefen("Nachrichten mit «Ältere Nachrichten laden»");
+  nmAnfragen.length = 0;
+  await p.tap("#nmAelter");
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 53, null, { timeout: 5000 }).catch(() => {});
+  const nmAlle = await nmZeilen();
+  ok("Ältere laden bei gleicher Zeit an der Seitengrenze: alle 53, keine doppelt, Knopf weg",
+    nmAlle.length === 53 && new Set(nmAlle).size === 53 && nmAlle[52].startsWith("Solarmaa|Neueste von Solarmaa") && (await p.isHidden("#nmAelter")), `${nmAlle.length}`);
+  ok("… die Seite gibt Zeit und id der ältesten gezeigten Nachricht mit", nmAnfragen.some((a) => /^nachrichten_liste .*"p_vor":.*"p_vor_id":"[0-9a-f-]{36}"/.test(a)), JSON.stringify(nmAnfragen));
+  // Absender fehlt in der Antwort: «Kunde» bzw. «Solarmaa» statt «–»
+  const ohneAbsender = async (route) => {
+    const r = await route.fetch(); const d = await r.json();
+    (d.nachrichten || []).forEach((x) => { delete x.absender; });
+    await route.fulfill({ response: r, json: d });
+  };
+  await p.route("**/rest/v1/rpc/nachrichten_liste", ohneAbsender);
+  await zurListe(); await oeffne(N2); await nmOeffnen();
+  await p.waitForFunction(() => document.querySelectorAll("#nmVerlauf li.nm").length === 50);
+  const nmWer = new Set((await nmZeilen()).map((z) => z.split("|")[0]));
+  ok("ohne Absender: «Kunde» bzw. «Solarmaa», nie «–»", nmWer.size === 2 && nmWer.has("Kunde") && nmWer.has("Solarmaa"), JSON.stringify([...nmWer]));
+  await p.unroute("**/rest/v1/rpc/nachrichten_liste", ohneAbsender);
   // fremde Anlage direkt: abgelehnt
   const fremdId = sql(`select id from public.anlagen where name = '${A}'`);
   sql(`${alsChef} select public.mitglied_setzen('${fremdId}', 'kunde@example.ch', true)`);

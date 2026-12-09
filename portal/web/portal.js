@@ -232,7 +232,7 @@
     if (first) loadWartung(id).catch((e) => wtFehler(m, id, e));
     if (first) loadNachrichten(id).catch((e) => nmFehler(m, id, e));
     else if (nmId() === id) nmStand().catch((e) => nmFehler(m, id, e));     // neue Nachrichten im 30-s-Takt
-    else if (pvId() === id && pv.zeilen) drawPvgis(pv.zeilen);      // neu zeichnen (z. B. nach Grössenänderung)
+    if (!first && pvId() === id && pv.zeilen) drawPvgis(pv.zeilen);   // neu zeichnen (z. B. nach Grössenänderung)
     if (admin && first) { loadMembers(id).catch((e) => fehlerBei(m, "memErr", e)); loadFern(id, p).catch(onErr); }
     else if (admin && fernId() === id) { fern.p = p; fernStatus(); }
   }
@@ -1317,7 +1317,20 @@
   function nmZaehler() {
     const n = nmZeichen($("nmText").value);
     $("nmZaehler").textContent = `${nf0.format(n)} / ${nf0.format(NM_MAX)} Zeichen`;
-    $("nmZaehler").classList.toggle("nm-voll", n > NM_MAX - 200);
+    $("nmZaehler").classList.toggle("nm-voll", n >= NM_MAX - 200);
+  }
+  // Grenze nach Zeichen wie in der Datenbank (char_length zählt Codepoints, maxlength dagegen UTF-16-Einheiten,
+  // ein Emoji wäre dort zwei): Was über 4000 Zeichen hinausgeht, wird abgeschnitten, mit Hinweis.
+  function nmEingabe() {
+    const t = $("nmText"), z = [...t.value];
+    if (z.length > NM_MAX) {
+      const pos = t.selectionStart;
+      t.value = z.slice(0, NM_MAX).join("");
+      const c = Math.min(pos, t.value.length);
+      t.setSelectionRange(c, c);
+      nmMsg(`Höchstens ${nf0.format(NM_MAX)} Zeichen – der Rest wurde nicht übernommen.`);
+    }
+    nmZaehler();
   }
   function nmVerlaufLeeren() {
     nm.liste = new Map(); nm.mehr = false; nm.neu = new Set();
@@ -1363,7 +1376,8 @@
     }
     if (m !== marke || nmId() !== id) return;
     nmHinweis("");
-    $("nmInfo").textContent = admin ? "Der Kunde erhält keine E-Mail; er sieht die Antwort hier im Portal." : "Nachrichten gehen an Solarmaa. Antwort in der Regel hier im Portal.";
+    $("nmInfo").textContent = admin ? "Der Kunde erhält keine E-Mail; er sieht die Antwort hier im Portal."
+      : "Ihre Nachricht geht an Solarmaa. Die Antwort erscheint hier; Sie erhalten keine E-Mail.";
     $("pNachrichten").hidden = false; $("nmKopf").hidden = false;
     const n = nmZahl((Array.isArray(u) ? u : []).find((x) => x && x.anlage_id === id)?.anzahl);
     if (nm.offen) return nmVerlaufLaden(false);
@@ -1373,11 +1387,12 @@
   const nmZahl = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
   const nmGueltig = (x) => x && typeof x.id === "string" && typeof x.text === "string" && typeof x.erstellt === "string" && !isNaN(new Date(x.erstellt));
   const nmReihe = (a, b) => new Date(a.erstellt) - new Date(b.erstellt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  // vor: null = die neuesten laden (beim Öffnen, nach dem Senden, im 30-s-Takt), sonst ältere vor diesem Zeitpunkt
+  // vor: null = die neuesten laden (beim Öffnen, nach dem Senden, im 30-s-Takt), sonst ältere vor dieser Nachricht
+  // (Zeit und id: bei gleicher Zeit an der Seitengrenze geht keine verloren)
   async function nmVerlaufLaden(nachUnten, vor = null) {
     const id = nmId(), m = marke;
     if (!id || !nm.offen) return;
-    const d = await rpc("nachrichten_liste", vor ? { p_anlage: id, p_vor: vor, p_anzahl: 50 } : { p_anlage: id, p_anzahl: 50 });
+    const d = await rpc("nachrichten_liste", vor ? { p_anlage: id, p_vor: vor.erstellt, p_vor_id: vor.id, p_anzahl: 50 } : { p_anlage: id, p_anzahl: 50 });
     if (m !== marke || nmId() !== id || !nm.offen) return;
     if (!d || !Array.isArray(d.nachrichten)) throw new Error("Unerwartete Antwort der Datenbank");
     const erstes = nm.liste.size === 0;
@@ -1402,7 +1417,7 @@
       const kopf = document.createElement("span");
       kopf.className = "nm-kopf";
       const wer = document.createElement("b");
-      wer.textContent = typeof x.absender === "string" && x.absender ? x.absender : "–";
+      wer.textContent = typeof x.absender === "string" && x.absender ? x.absender : x.von_solarmaa === true ? "Solarmaa" : "Kunde";
       const wann = document.createElement("span");
       wann.className = "muted small"; wann.textContent = nmZeit(x.erstellt);
       kopf.append(wer, wann);
@@ -1436,9 +1451,9 @@
     const id = nmId(), m = marke;
     if (!id || !nm.offen) return;
     const aelteste = [...nm.liste.values()].sort(nmReihe)[0];
-    if (aelteste) nmVerlaufLaden(false, aelteste.erstellt).catch((e) => nmFehler(m, id, e));
+    if (aelteste) nmVerlaufLaden(false, aelteste).catch((e) => nmFehler(m, id, e));
   });
-  $("nmText").addEventListener("input", nmZaehler);
+  $("nmText").addEventListener("input", nmEingabe);
   // Handy: Senden-Knopf über der eingeblendeten Tastatur halten
   $("nmText").addEventListener("focus", () => setTimeout(() => { if (!$("nmBox").hidden) $("nmSenden").scrollIntoView({ block: "nearest" }); }, 300));
   $("fNm").addEventListener("submit", async (ev) => {
