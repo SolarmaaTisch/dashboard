@@ -20,9 +20,14 @@ select t.gleich('Hilfsfunktionen für niemanden freigegeben',
                 (select count(*) from unnest(array['anon', 'authenticated']) r, unnest(array['public.nachricht_text(text)', 'public.nachricht_rolle(uuid)']) f
                   where has_function_privilege(r, f, 'execute')), 0::bigint);
 select t.gleich('anon darf keine Nachrichtenfunktion ausführen',
-                (select count(*) from unnest(array['public.nachricht_senden(uuid, text)', 'public.nachrichten_liste(uuid, timestamptz, int)',
+                (select count(*) from unnest(array['public.nachricht_senden(uuid, text)', 'public.nachrichten_liste(uuid, timestamptz, int, uuid)',
                                                    'public.nachrichten_gelesen(uuid, timestamptz)', 'public.nachrichten_ungelesen()']) f
                   where has_function_privilege('anon', f, 'execute')), 0::bigint);
+
+select t.gleich('nachrichten_liste: genau eine Funktion (keine Überladung für PostgREST)',
+                (select count(*) from pg_proc where proname = 'nachrichten_liste' and pronamespace = 'public'::regnamespace), 1::bigint);
+select t.gleich('authenticated darf nachrichten_liste mit p_vor_id ausführen',
+                has_function_privilege('authenticated', 'public.nachrichten_liste(uuid, timestamptz, int, uuid)', 'execute'), true);
 
 select t.als(:'chef', 'aal2');
 select (public.anlage_anlegen('Nachrichten Kunde') ->> 'id') as n_id \gset
@@ -72,8 +77,24 @@ select t.scheitert('null abgelehnt', format($$select public.nachricht_senden(%L,
 select t.scheitert('nur Leerzeichen und Zeilenumbrüche abgelehnt', format($$select public.nachricht_senden(%L, E'   \n \t \r\n ')$$, :'n_id'), '22023');
 select t.scheitert('nur Steuerzeichen abgelehnt', format($$select public.nachricht_senden(%L, E'\u0007‮')$$, :'n_id'), '22023');
 select t.scheitert('4001 Zeichen abgelehnt', format($$select public.nachricht_senden(%L, repeat('x', 4001))$$, :'n_id'), '22023');
+-- frühe Grenze vor dem Bereinigen: über 20000 Zeichen abgelehnt, auch wenn nach dem Bereinigen wenig übrig bliebe
+select t.scheitert('über 20000 Zeichen vor dem Bereinigen abgelehnt', format($$select public.nachricht_senden(%L, repeat(' ', 20000) || 'x')$$, :'n_id'), '22023');
+select set_config('t.anlage', :'n_id', false);
+do $$
+begin
+  perform public.nachricht_senden(current_setting('t.anlage')::uuid, repeat(E'\u0007', 20001));
+  raise exception 'FEHLGESCHLAGEN: 20001 Steuerzeichen angenommen';
+exception when sqlstate '22023' then
+  perform t.gleich('… mit derselben Meldung «zu lang» (nicht «leer»)', sqlerrm, 'Die Nachricht ist zu lang (höchstens 4000 Zeichen).'::text);
+end;
+$$;
 reset role;
 select t.gleich('nach allen Ablehnungen: nichts gespeichert', (select count(*) from public.nachrichten where anlage_id in (:'n_id', :'z_id', :'f_id')), 0::bigint);
+select t.als(:'kunde');
+select t.gleich('genau 20000 Zeichen vor dem Bereinigen: angenommen (bereinigt «x»)',
+                (public.nachricht_senden(:'n_id'::uuid, repeat(' ', 19999) || 'x') ? 'id'), true);
+reset role;
+delete from public.nachrichten where anlage_id = :'n_id';
 select t.scheitert('Prüfung in der Tabelle: 4001 Zeichen', format($$insert into public.nachrichten (anlage_id, von_solarmaa, text) values (%L, false, repeat('x', 4001))$$, :'n_id'), '23514');
 select t.scheitert('Prüfung in der Tabelle: leer', format($$insert into public.nachrichten (anlage_id, von_solarmaa, text) values (%L, false, '')$$, :'n_id'), '23514');
 select t.scheitert('Prüfung in der Tabelle: Steuerzeichen', format($$insert into public.nachrichten (anlage_id, von_solarmaa, text) values (%L, false, E'a\u0007b')$$, :'n_id'), '23514');
@@ -133,6 +154,32 @@ select t.gleich('Blättern: ältere vor der zweiten, mehr = false',
                 (select string_agg(e ->> 'id', ',' order by i) || '/' || (j ->> 'mehr')
                    from (select public.nachrichten_liste(:'n_id'::uuid, :'vor'::timestamptz, 2) j) x, jsonb_array_elements(j -> 'nachrichten') with ordinality y(e, i) group by j),
                 :'m_k1' || ',' || :'m_lang' || '/false');
+-- Blättern bei gleichem Zeitpunkt an der Seitengrenze: geschnitten wird nach dem Paar (erstellt, id)
+reset role;
+select (public.anlage_anlegen('Nachrichten gleiche Zeit') ->> 'id') as g_id \gset
+insert into public.nachrichten (id, anlage_id, von_solarmaa, autor_email, text, erstellt)
+select ('00000000-0000-0000-0000-0000000000a' || i)::uuid, :'g_id', false, 'kunde@example.ch', 'gleich ' || i, '2026-12-01 10:00:00.123456+00'
+  from generate_series(1, 3) i;
+select t.als(:'chef', 'aal2');
+select (public.nachrichten_liste(:'g_id'::uuid, null, 2) -> 'nachrichten' -> 1) as g_letzte \gset
+select t.gleich('gleiche Zeit: erste Seite die zwei mit grösserer id, mehr = true',
+                (select string_agg(e ->> 'text', ',' order by i) || '/' || (j ->> 'mehr')
+                   from (select public.nachrichten_liste(:'g_id'::uuid, null, 2) j) x, jsonb_array_elements(j -> 'nachrichten') with ordinality y(e, i) group by j),
+                'gleich 3,gleich 2/true'::text);
+select t.gleich('gleiche Zeit an der Seitengrenze: zweite Seite mit vor und vor_id bringt die dritte, mehr = false',
+                (select string_agg(e ->> 'text', ',' order by i) || '/' || (j ->> 'mehr')
+                   from (select public.nachrichten_liste(:'g_id'::uuid, (:'g_letzte'::jsonb ->> 'erstellt')::timestamptz, 2, (:'g_letzte'::jsonb ->> 'id')::uuid) j) x,
+                        jsonb_array_elements(j -> 'nachrichten') with ordinality y(e, i) group by j),
+                'gleich 1/false'::text);
+select t.gleich('ohne vor_id (alte Seite): weiterhin nur nach Zeit geschnitten',
+                jsonb_array_length(public.nachrichten_liste(:'g_id'::uuid, (:'g_letzte'::jsonb ->> 'erstellt')::timestamptz, 2) -> 'nachrichten'), 0);
+select t.gleich('vor_id ohne vor: wird nicht beachtet (die neuesten)',
+                jsonb_array_length(public.nachrichten_liste(:'g_id'::uuid, null, 50, '00000000-0000-0000-0000-0000000000a1') -> 'nachrichten'), 3);
+select t.gleich('benannte Parameter wie von PostgREST (p_vor_id)',
+                (select string_agg(e ->> 'text', ',') from jsonb_array_elements(public.nachrichten_liste(p_anlage => :'g_id'::uuid, p_vor => '2026-12-01 10:00:00.123456+00', p_vor_id => '00000000-0000-0000-0000-0000000000a3', p_anzahl => 50) -> 'nachrichten') e),
+                'gleich 2,gleich 1'::text);
+reset role;
+delete from public.anlagen where id = :'g_id';
 -- Solarmaa als Absender bei einem Kunden: auch ein zweites Solarmaa-Konto sieht für den Kunden nur «Solarmaa»
 select t.als(:'kunde');
 select t.gleich('Kunde: neu von Solarmaa ungelesen (Liste der Anlagen)',
@@ -183,7 +230,7 @@ begin
   perform public.nachricht_senden(current_setting('t.anlage')::uuid, 'eine zu viel');
   raise exception 'FEHLGESCHLAGEN: 11. Nachricht angenommen';
 exception when sqlstate 'P0001' then
-  perform t.gleich('… mit verständlicher Meldung', sqlerrm, 'Zu viele Nachrichten: höchstens 10 pro Stunde. Bitte später erneut senden.'::text);
+  perform t.gleich('… mit verständlicher Meldung', sqlerrm, 'Sie haben in der letzten Stunde schon 10 Nachrichten gesendet. Bitte später erneut senden; Ihr Text bleibt stehen.'::text);
 end;
 $$;
 select t.gleich('Grenze gilt pro Anlage: in der zweiten Anlage geht es', (public.nachricht_senden(:'z_id'::uuid, 'andere Anlage') ? 'id'), true);
@@ -201,6 +248,14 @@ select :'n_id', false, :'kunde', 'kunde@example.ch', 'aufgefüllt', now() - inte
   from generate_series(1, 30 - (select count(*) from public.nachrichten where autor = :'kunde' and anlage_id = :'n_id' and erstellt > now() - interval '24 hours'));
 select t.als(:'kunde');
 select t.scheitert('31. Nachricht in 24 Stunden abgelehnt', format($$select public.nachricht_senden(%L, 'Tag voll')$$, :'n_id'), 'P0001');
+do $$
+begin
+  perform public.nachricht_senden(current_setting('t.anlage')::uuid, 'Tag voll');
+  raise exception 'FEHLGESCHLAGEN: 31. Nachricht angenommen';
+exception when sqlstate 'P0001' then
+  perform t.gleich('… mit verständlicher Meldung', sqlerrm, 'Sie haben in den letzten 24 Stunden schon 30 Nachrichten gesendet. Bitte später erneut senden; Ihr Text bleibt stehen.'::text);
+end;
+$$;
 reset role;
 select t.gleich('… und nicht gespeichert', (select count(*) from public.nachrichten where text in ('eine zu viel', 'Tag voll')), 0::bigint);
 update public.nachrichten set erstellt = now() - interval '25 hours' where autor = :'kunde' and anlage_id = :'n_id';
@@ -225,7 +280,15 @@ select t.gleich('gelöschtes Konto: Nachrichten bleiben, autor leer', (select co
 select t.als(:'kunde');
 select t.gleich('Kunde sieht Nachricht des gelöschten Kontos mit der gespeicherten E-Mail',
                 (select e ->> 'absender' from jsonb_array_elements(public.nachrichten_liste(:'n_id'::uuid, null, 50) -> 'nachrichten') e where e ->> 'text' = 'zweites Konto'), 'zweit@example.ch'::text);
+-- Absender ohne gespeicherte E-Mail: «Kunde»
+reset role;
+insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text) values (:'z_id', false, null, '', 'ohne E-Mail');
+select t.als(:'kunde');
+select t.gleich('Kunde: Absender ohne E-Mail heisst «Kunde»',
+                (select e ->> 'absender' from jsonb_array_elements(public.nachrichten_liste(:'z_id'::uuid) -> 'nachrichten') e where e ->> 'text' = 'ohne E-Mail'), 'Kunde'::text);
 select t.als(:'chef', 'aal2');
+select t.gleich('Solarmaa: Absender ohne E-Mail heisst «Kunde»',
+                (select e ->> 'absender' from jsonb_array_elements(public.nachrichten_liste(:'z_id'::uuid) -> 'nachrichten') e where e ->> 'text' = 'ohne E-Mail'), 'Kunde'::text);
 select public.anlage_loeschen(:'n_id'::uuid);
 reset role;
 select t.gleich('Anlage gelöscht: ihre Nachrichten mitgelöscht', (select count(*) from public.nachrichten where anlage_id = :'n_id'), 0::bigint);

@@ -1050,13 +1050,18 @@ $$;
 
 -- Nachricht senden. Kunde nur in eine eigene Anlage, Solarmaa nur mit Zwei-Faktor. Höchstens 10 Nachrichten pro
 -- Stunde und 30 in 24 Stunden pro Konto und Anlage (gleitend gezählt; die Sperre pro Konto und Anlage verhindert,
--- dass gleichzeitige Aufrufe die Grenze überspringen). Gibt { id, erstellt } zurück.
+-- dass gleichzeitige Aufrufe die Grenze überspringen). Ein Text über 20000 Zeichen wird schon vor dem Bereinigen
+-- abgelehnt (keine Arbeit an beliebig langen Eingaben). Gibt { id, erstellt } zurück.
 create or replace function public.nachricht_senden(p_anlage uuid, p_text text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
-  v_rolle text := public.nachricht_rolle(p_anlage); v_text text := public.nachricht_text(p_text);
+  v_rolle text := public.nachricht_rolle(p_anlage); v_text text;
   v_uid uuid := auth.uid(); v_stunde int; v_tag int; mail text; v_id uuid; v_erstellt timestamptz;
 begin
+  if char_length(p_text) > 20000 then
+    raise exception 'Die Nachricht ist zu lang (höchstens 4000 Zeichen).' using errcode = '22023';
+  end if;
+  v_text := public.nachricht_text(p_text);
   if char_length(v_text) = 0 then
     raise exception 'Die Nachricht ist leer.' using errcode = '22023';
   end if;
@@ -1068,10 +1073,12 @@ begin
     into v_stunde, v_tag
     from public.nachrichten where autor = v_uid and anlage_id = p_anlage and erstellt > now() - interval '24 hours';
   if v_stunde >= 10 then
-    raise exception 'Zu viele Nachrichten: höchstens 10 pro Stunde. Bitte später erneut senden.' using errcode = 'P0001';
+    raise exception 'Sie haben in der letzten Stunde schon 10 Nachrichten gesendet. Bitte später erneut senden; Ihr Text bleibt stehen.'
+      using errcode = 'P0001';
   end if;
   if v_tag >= 30 then
-    raise exception 'Zu viele Nachrichten: höchstens 30 in 24 Stunden. Bitte später erneut senden.' using errcode = 'P0001';
+    raise exception 'Sie haben in den letzten 24 Stunden schon 30 Nachrichten gesendet. Bitte später erneut senden; Ihr Text bleibt stehen.'
+      using errcode = 'P0001';
   end if;
   select email into mail from auth.users where id = v_uid;
   insert into public.nachrichten (anlage_id, von_solarmaa, autor, autor_email, text)
@@ -1082,11 +1089,17 @@ end;
 $$;
 
 -- Verlauf einer Anlage, neueste zuerst: höchstens p_anzahl (1 bis 50) Nachrichten vor p_vor (null = die neuesten).
+-- Sortiert wird nach (erstellt, id); mit p_vor_id (id der ältesten gezeigten Nachricht) wird nach diesem Paar
+-- geschnitten, damit bei gleicher Zeit an der Seitengrenze keine Nachricht verloren geht. Ohne p_vor_id nur nach
+-- der Zeit (ältere Seite). Nur eine Funktion mit Standardwerten, keine Überladung (PostgREST wählt sonst nicht
+-- eindeutig); die frühere Fassung mit drei Parametern wird darum entfernt.
 -- { nachrichten: [ {id, von_solarmaa, absender, eigene, text, erstellt, neu} ], mehr }. absender für Kunden:
 -- «Solarmaa» (nie die E-Mail), «Sie» für eigene, sonst die E-Mail des anderen Kundenkontos. Für Solarmaa: «Sie»
--- für eigene, sonst die E-Mail (bei Solarmaa-Konten mit «Solarmaa» davor). neu: von der Gegenseite und von der
--- eigenen Seite noch nicht gelesen.
-create or replace function public.nachrichten_liste(p_anlage uuid, p_vor timestamptz default null, p_anzahl int default 50)
+-- für eigene, sonst die E-Mail (bei Solarmaa-Konten mit «Solarmaa» davor). Ohne gespeicherte E-Mail: «Kunde».
+-- neu: von der Gegenseite und von der eigenen Seite noch nicht gelesen.
+drop function if exists public.nachrichten_liste(uuid, timestamptz, int);
+create or replace function public.nachrichten_liste(p_anlage uuid, p_vor timestamptz default null, p_anzahl int default 50,
+                                                    p_vor_id uuid default null)
 returns jsonb language plpgsql stable security definer set search_path = public as $$
 declare v_rolle text := public.nachricht_rolle(p_anlage); v_uid uuid := auth.uid(); v jsonb; v_mehr boolean;
 begin
@@ -1099,7 +1112,7 @@ begin
            'absender', case when x.autor is not distinct from v_uid then 'Sie'
                             when x.von_solarmaa and v_rolle = 'kunde' then 'Solarmaa'
                             when x.von_solarmaa then 'Solarmaa (' || coalesce(nullif(x.autor_email, ''), 'Konto gelöscht') || ')'
-                            else coalesce(nullif(x.autor_email, ''), 'Kundenkonto') end,
+                            else coalesce(nullif(x.autor_email, ''), 'Kunde') end,
            'text', x.text, 'erstellt', x.erstellt,
            'neu', case when v_rolle = 'kunde' then x.von_solarmaa and x.gelesen_kunde_am is null
                        else not x.von_solarmaa and x.gelesen_solarmaa_am is null end)
@@ -1107,7 +1120,8 @@ begin
          count(*) > p_anzahl
     into v, v_mehr
     from (select y.*, row_number() over (order by y.erstellt desc, y.id desc) as nr from public.nachrichten y
-           where y.anlage_id = p_anlage and (p_vor is null or y.erstellt < p_vor)
+           where y.anlage_id = p_anlage
+             and (p_vor is null or y.erstellt < p_vor or (p_vor_id is not null and y.erstellt = p_vor and y.id < p_vor_id))
            order by y.erstellt desc, y.id desc limit p_anzahl + 1) x;
   return jsonb_build_object('nachrichten', v, 'mehr', coalesce(v_mehr, false));
 end;
@@ -1204,9 +1218,9 @@ grant execute on function public.wartung_liste(uuid), public.wartung_setzen(uuid
 -- Nachrichten: Die Funktionen prüfen die Rechte selbst; nachricht_text() und nachricht_rolle() sind für niemanden
 -- freigegeben. anon erhält nichts.
 revoke execute on function public.nachricht_text(text), public.nachricht_rolle(uuid), public.nachricht_senden(uuid, text),
-  public.nachrichten_liste(uuid, timestamptz, int), public.nachrichten_gelesen(uuid, timestamptz), public.nachrichten_ungelesen()
+  public.nachrichten_liste(uuid, timestamptz, int, uuid), public.nachrichten_gelesen(uuid, timestamptz), public.nachrichten_ungelesen()
   from public, anon, authenticated;
-grant execute on function public.nachricht_senden(uuid, text), public.nachrichten_liste(uuid, timestamptz, int),
+grant execute on function public.nachricht_senden(uuid, text), public.nachrichten_liste(uuid, timestamptz, int, uuid),
   public.nachrichten_gelesen(uuid, timestamptz), public.nachrichten_ungelesen() to authenticated;
 
 -- ---------------------------------------------------------------- Anlagedoku: Storage-Bucket und Regeln
